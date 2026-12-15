@@ -24,7 +24,9 @@ def _frames(root, name, indices):
     # Use display aspect ratio for non-square DV pixels and bound the output dimensions.
     vf = (f"select='{selector}',scale=w='min(432,288*dar)':h='min(288,432/dar)':"
           "flags=lanczos,setsar=1")
-    cmd = ["ffmpeg", "-nostdin", "-v", "error", "-xerror", "-protocol_whitelist", "file,pipe",
+    # Repeated-message summaries omit the diagnostic being repeated. Request
+    # each line so only the known DV concealment warning can be tolerated.
+    cmd = ["ffmpeg", "-nostdin", "-v", "repeat+error", "-xerror", "-protocol_whitelist", "file,pipe",
            "-threads", "2", "-filter_threads", "1", "-i", str(path), "-map", "0:v:0",
            "-vf", vf, "-fps_mode", "passthrough", "-frames:v", str(len(positions)),
            "-c:v", "mjpeg", "-threads", "1", "-q:v", "3", "-f", "image2pipe", "-"]
@@ -45,6 +47,17 @@ def _frames(root, name, indices):
 def _candidates(report, clips, limit):
     # Give each pair a turn before sampling a second discrepancy in the same pair.
     for number, pair in enumerate(report["pairs"]):
+        if pair.get("type") == "multiple matching regions":
+            # A single best offset can point at the wrong scene after an edit.
+            # Compare only gaps where both flanking runs imply the same offset.
+            for rank, event in enumerate(pair.get("recovery_review", [])):
+                if (event.get("mapping") != "flanking offset" or event.get("peer_markers")
+                        or event.get("kind") != "video_sta"):
+                    continue
+                refs = [(pair[event["affected"]],event["affected_ranges"][0][0]),
+                        (pair[event["inspect"]],event["inspect_ranges"][0][0])]
+                yield (-1,False,rank,number), "Possible recovery · check both captures", number, refs
+            continue
         ranges = pair.get("perceptual_mismatch_frames") or pair.get("mismatch_frames", [])
         if not ranges:
             continue
@@ -65,7 +78,8 @@ def _candidates(report, clips, limit):
             name, frame = clip["path"], event["frame"]
             refs, number = [(name, frame)], None
             for i, pair in enumerate(report["pairs"]):
-                if "comparison_rate" in pair or name not in (pair["a"], pair["b"]):
+                if ("comparison_rate" in pair or pair.get("type") == "multiple matching regions"
+                        or name not in (pair["a"], pair["b"])):
                     continue
                 here, other = ("a", "b") if pair["a"] == name else ("b", "a")
                 offset = frame - pair[here + "_start"]

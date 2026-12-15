@@ -16,6 +16,10 @@ Use `--previews N` (0 to 48) to adjust the limit. Zero skips thumbnail generatio
 ./tapeshift.sh verify "/Volumes/Archive/Tape 01" --previews 8 --output "$HOME/Desktop/Tape01-audit"
 ```
 
+- **Possible recovery** prioritizes a DV video marker between two matching
+  runs when the matching runs imply the same local offset and the peer lacks
+  reported markers in that interval. Unequal gaps have no automatic frame
+  pairing. An apparent match can still contain concealed pixels.
 - **Visual difference** shows the first frame of a range where the small
   grayscale fingerprints differ beyond the comparison threshold. When a
   pair has no such ranges, **Pixel hash difference** shows a decoded pixel

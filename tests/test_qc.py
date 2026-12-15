@@ -32,6 +32,21 @@ class ReviewTests(unittest.TestCase):
         frames.assert_not_called()
 
     @patch("tapeshift_qc._frames", side_effect=ValueError)
+    def test_multi_offset_preview_requires_bracketing(self, frames):
+        report = fixture()
+        pair = report["pairs"][0]
+        pair["type"] = "multiple matching regions"
+        event = dict(mapping="unequal gaps", kind="video_sta", affected="a", inspect="b",
+                     affected_ranges=[[3,4]], inspect_ranges=[[7,8]], peer_markers=[])
+        pair["recovery_review"] = [event]
+        qc.add_previews(report, ".", 1)
+        self.assertEqual(report["previews"], [])
+        frames.assert_not_called()
+        event["mapping"] = "flanking offset"
+        qc.add_previews(report, ".", 1)
+        self.assertEqual([v["frame"] for v in report["previews"][0]["views"]],[3,7])
+
+    @patch("tapeshift_qc._frames", side_effect=ValueError)
     def test_missing_and_alternate_cadence(self, frames):
         report = fixture()
         report["clips"][0].update(rate="50", frames=24)

@@ -903,6 +903,8 @@ def audit(root, scratch, jobs=1, cache=None, previews=0, *, roots=None, roles=No
                   skipped=skipped, clips=[c.summary(root) for c in clips], audio_matches=audio_matches,
                   sidecars=sidecars, pairs=pairs,
                   recommendations=recommendations, media_changed=False, cache=cache.stats)
+    import tapeshift_review
+    tapeshift_review.explain(result)
     if previews:
         preview_key = fingerprint(digest(Path(__file__).with_name("tapeshift_qc.py")), previews,
                                   [(name, c.cache_key, c.dv) for name,c in lookup.items()], pairs)
@@ -928,8 +930,6 @@ def audit(root, scratch, jobs=1, cache=None, previews=0, *, roots=None, roles=No
     if previews and not skipped and saved is None and all(
             view.get("jpeg") for item in result["previews"] for view in item["views"]):
         cache.put("previews", preview_key, result["previews"])
-    import tapeshift_review
-    tapeshift_review.explain(result)
     result["sony"] = tapeshift_review.sony(result)
     result["provenance"] = provenance(clips,idx,root,pairs,expected)
     # Keepers cannot depend on another proposed removal. Choose a single
