@@ -222,8 +222,8 @@ def encode(src,args,encoder="prores_ks"):
 
 def main(argv=None):
     argv=list(sys.argv[1:] if argv is None else argv)
-    if argv and argv[0] in ("verify","--verify"):
-        return verify.main(argv[1:])
+    if argv and argv[0] in ("verify", "--verify", "pilot"):
+        return verify.main(argv[1:], pilot=argv[0] == "pilot")
     if argv and argv[0] == "benchmark":
         import tapeshift_bench
         return tapeshift_bench.main(argv[1:])

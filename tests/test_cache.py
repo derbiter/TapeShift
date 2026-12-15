@@ -105,9 +105,9 @@ class ResumeTests(unittest.TestCase):
            "-c:v", "png", "-threads", "1", "-c:a", "pcm_s16le", self.a)
         self.args = [str(self.root), "--output", str(self.output), "--jobs", "1"]
 
-    def audit(self, *options):
+    def audit(self, *options, expected_exit=0):
         with redirect_stdout(io.StringIO()) as out:
-            self.assertEqual(v.main(self.args + list(options)), 0)
+            self.assertEqual(v.main(self.args + list(options)), expected_exit)
         page = Path(out.getvalue().strip())
         return json.loads(page.with_suffix(".json").read_text()), page
 
@@ -152,7 +152,7 @@ class ResumeTests(unittest.TestCase):
             records.sidecar(self.b).write_text("changed")
             return compare(a, b)
         with patch.object(v, "compare", side_effect=change_record):
-            result, _ = self.audit()
+            result, _ = self.audit(expected_exit=1)
         self.assertIn("records changed", result["skipped"][0])
         self.assertFalse(result["candidates"])
 
@@ -199,7 +199,7 @@ class ResumeTests(unittest.TestCase):
         ff("-i", self.a, "-c:v", "ffv1", "-c:a", "copy", src)
         args = ts.parser().parse_args(["--color-profile", "pal"])
         self.assertEqual(ts.encode(src, args)[0], "success")
-        results, _ = self.audit("--previews", "0")
+        results, _ = self.audit("--previews", "0", "--expect", "interlaced", "--expect", "deinterlaced")
         associated = [r for r in results["provenance"] if r.get("status") == "manifest verified"]
         self.assertEqual(len(associated), 2)
         source = next(r for r in results["provenance"] if r.get("source") == src.name)

@@ -9,7 +9,8 @@ import stat
 import subprocess
 import tempfile
 
-SCHEMA = "tapeshift.transcode/1"
+LEGACY = "tapeshift.transcode/1"
+SCHEMA = "tapeshift.transcode/2"
 MAX_BYTES = 65536
 
 
@@ -32,11 +33,16 @@ def media(path, file, video, meta, sha):
                 duration=video.get("duration") or meta.get("format", {}).get("duration"),
                 codec=video.get("codec_name"), pixel_format=video.get("pix_fmt"),
                 width=video.get("width"), height=video.get("height"),
+                video={k:video.get(k) for k in ("field_order","color_range","color_space",
+                       "color_transfer","color_primaries","sample_aspect_ratio","display_aspect_ratio",
+                       "bits_per_raw_sample","profile","codec_tag_string","bit_rate")},
+                audio=[{k:s.get(k) for k in ("codec_name","channels","channel_layout","sample_rate",
+                        "duration","start_time")} for s in meta["streams"] if s["codec_type"] == "audio"],
                 audio_streams=sum(s["codec_type"] == "audio" for s in meta["streams"]))
 
 
 def make_record(source, derivative, settings, frame_check, duration_check):
-    return dict(schema=SCHEMA, created_utc=datetime.now(timezone.utc).isoformat(),
+    return dict(schema=SCHEMA, tapeshift="2.0-dev", created_utc=datetime.now(timezone.utc).isoformat(),
                 ffmpeg=ffmpeg_version(), source=source, derivative=derivative, settings=settings,
                 checks=dict(output_frames_positive="passed", audio_stream_count="passed",
                             frame_count="passed" if frame_check else "skipped",
@@ -70,13 +76,14 @@ def read(dst):
         raise ValueError("manifest too large")
     try:
         data = json.loads(raw)
-        if data["schema"] != SCHEMA:
+        if data["schema"] not in (SCHEMA, LEGACY):
             raise ValueError("unsupported manifest version")
         src, out = data["source"], data["derivative"]
-        suffix = Path(src["path"]).suffix
-        if (src["path"] != dst.stem + suffix or suffix.lower() not in (".dv", ".avi") or
-                out["path"] != f"{dst.parent.name}/{dst.name}"):
-            raise ValueError("recorded paths do not match output layout")
+        original, output = Path(src["path"]), Path(out["path"])
+        if (original.name != src["path"] or original.suffix.lower() not in (".dv", ".avi")
+                or output.is_absolute() or ".." in output.parts or len(output.parts) != 2
+                or output.name != original.stem + ".mov"):
+            raise ValueError("unsafe recorded filenames")
         for file in (src, out):
             if (type(file["bytes"]) is not int or file["bytes"] <= 0 or
                     not re.fullmatch(r"[a-f0-9]{64}", file["sha256"])):
@@ -96,7 +103,8 @@ def target_stamp(dst, src):
     record = read(dst)
     if record is None:
         return None
-    if record["source"]["path"] != src.name:
+    if (record["source"]["path"] != src.name or
+            record["derivative"]["path"] != f"{dst.parent.name}/{dst.name}"):
         raise ValueError(f"manifest belongs to a different source: {sidecar(dst)}")
     st = sidecar(dst).lstat()
     return st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns
@@ -121,9 +129,16 @@ def verify_records(root, clips):
             continue
         row["record"] = data
         src = dst.parent.parent / data["source"]["path"]
-        original = scanned.get(src)
+        entry = data["source"]
+        matches = [c for c in clips if c.path.suffix.lower() in (".avi",".dv")
+                   and (c.sha,c.size) == (entry["sha256"],entry["bytes"])]
+        original = next((c for c in matches if c.path == src),
+                        matches[0] if matches else scanned.get(src))
         if original:
-            row["source"] = str(src.relative_to(root))
+            row["source"] = str(original.path.relative_to(root))
+            row["source_matches"] = [str(c.path.relative_to(root)) for c in matches]
+            row["relocated"] = bool(matches and (original.path != src or
+                                    data["derivative"]["path"] != f"{dst.parent.name}/{dst.name}"))
         missing, changed = [], []
         for role, media_clip in (("source", original), ("derivative", clip)):
             entry = data[role]

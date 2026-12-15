@@ -19,8 +19,10 @@ def fingerprint(*values):
 def engine_version():
     # An FFmpeg upgrade or changes to scan/QC code invalidate old evidence.
     h = sha256()
-    for module in ("cache", "verify", "dv", "qc", "manifest"):
-        h.update(Path(__file__).with_name(f"tapeshift_{module}.py").read_bytes())
+    for module in ("cache", "verify", "dv"):
+        source = Path(__file__).with_name(f"tapeshift_{module}.py").read_bytes()
+        # Inventory, provenance and recommendations are rebuilt on every run.
+        h.update(source.partition(b"\ndef inventory(root):")[0] if module == "verify" else source)
     for tool in ("ffmpeg", "ffprobe"):
         h.update(subprocess.check_output([tool, "-version"], timeout=15))
     return h.hexdigest()
@@ -63,9 +65,10 @@ class Cache:
 def workspace(root, output, resume, persistent):
     """Reserve a fresh workspace, or validate an existing audit before reuse."""
     # Case variants on macOS and aliases on mounted shares can foil string checks.
-    ancestors = (output, *output.parents) if output.exists() else output.parents
-    if not root.is_dir() or any(root.samefile(parent) for parent in ancestors):
-        raise ValueError("output must be a directory outside the archive root")
+    from tapeshift_pilot import outside
+    roots = [root] if isinstance(root, Path) else root
+    output = outside(roots, output)
+    root = roots[0] if len(roots) == 1 else json.dumps(list(map(str, roots)))
     db_path = output / DB_NAME
     if resume:
         if (not persistent or not db_path.is_file() or db_path.is_symlink()

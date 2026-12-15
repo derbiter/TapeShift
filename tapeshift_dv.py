@@ -14,6 +14,28 @@ AUDIO_ERRORS = {0: b"\x80\x00" * 36, 1: b"\x80\x80\x00" * 24}
 EVENT_LIMIT = 100
 
 
+def timecode(frame, ntsc):
+    """First valid subcode time pack, expressed as a linear frame ordinal."""
+    fps = 30 if ntsc else 25
+    for pos in (110, 190, 126, 206, 86, 166):
+        if frame[pos] != 0x13:
+            continue
+        raw = frame[pos+1:pos+5]
+        digits = [v & mask for v,mask in zip(raw, (63,127,127,63))]
+        if any((v & 15) > 9 for v in digits):
+            continue
+        f, s, m, h = [10*(v >> 4)+(v & 15) for v in digits]
+        if f >= fps or s >= 60 or m >= 60 or h >= 24:
+            continue
+        minutes = 60*h + m
+        drop = ntsc and bool(raw[0] & 64)
+        if drop and m % 10 and not s and f < 2:
+            continue
+        skipped = 2*(minutes - minutes//10) if drop else 0
+        return ((minutes*60+s)*fps + f - skipped, drop)
+    return None
+
+
 def _inspect(stream, sequences, result):
     size = sequences * 12000
     section_ids, block_ids = SECTIONS * sequences, NUMBERS * sequences
@@ -24,11 +46,18 @@ def _inspect(stream, sequences, result):
 
     def event(kind, **details):
         counts[kind] += 1
+        ranges = result["ranges"].setdefault(kind, [])
+        if ranges and ranges[-1][1] == n:
+            ranges[-1][1] = n+1
+        else:
+            ranges.append([n,n+1])
         if len(events) < EVENT_LIMIT:
             events.append(dict(frame=n, kind=kind, **details))
         elif not result["notes"]:
             result["notes"].append(f"DV event details limited to the first {EVENT_LIMIT} findings.")
 
+    previous = None
+    result["ranges"] = {}
     while frame := stream.read(size):
         n = result["frames_checked"]
         if len(frame) != size:
@@ -37,8 +66,15 @@ def _inspect(stream, sequences, result):
         if (frame[0::80].translate(SECTION) != section_ids or frame[1::80].translate(NIBBLE) != seq_ids
                 or frame[2::80] != block_ids or any(x >> 7 != int(sequences == 12) for x in frame[3::12000])):
             event("dif_structure")
+            previous = None
             # Payload positions cannot be trusted when the ID sequence is broken.
             continue
+        tc = timecode(frame, sequences == 10)
+        if tc is not None:
+            counts["timecode_frames"] += 1
+            if previous and (tc[0] != previous[0]+1 or tc[1] != previous[1]):
+                event("timecode_break", previous=previous[0], current=tc[0])
+        previous = tc
         # Only the high nibble of byte 3 in a video block is STA.
         codes = frame[3::80].translate(NIBBLE)
         flagged = Counter()
@@ -69,6 +105,8 @@ def _inspect(stream, sequences, result):
                         ("ambiguous_aaux", "inconsistent or unsupported AAUX quantization")):
         if counts[key]:
             result["issues"].append(f"DV: {counts[key]} frame(s) with {reason}")
+    if counts["timecode_break"]:
+        result["notes"].append("DV timecode discontinuity or reset. Check capture boundaries and edits.")
     if counts["no_aaux_source"]:
         result["notes"].append(f"DV: no AAUX source pack in {counts['no_aaux_source']} frame(s). "
                                "Embedded audio unchecked there. AVI may store audio separately.")
