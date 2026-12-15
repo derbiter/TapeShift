@@ -28,6 +28,12 @@ tapeshift_encoders_*.txt
 report.html
 report.json
 review-*.html
+motion-*/
+tapeshift-av/
+av-*/
+*.mp4
+*.m4a
+*.review.html
 TapeShift-review-*.json
 TapeShift-bench-*.json
 *.mov.tapeshift.json

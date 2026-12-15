@@ -1,0 +1,355 @@
+"""Authorize reads and publish opaque private, content-addressed review assets."""
+from contextlib import ExitStack, contextmanager
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+from time import monotonic, time_ns
+
+from tapeshift_av import FORMATS, MAX_WORK, movie
+from tapeshift_guide import questions
+from tapeshift_paths import absolute_report
+from tapeshift_windows import plan
+
+MAX_CLIPS = 24
+RENDERER = "tapeshift.av/1"
+FOLDER = "tapeshift-av"
+LIMIT = 512 << 20
+ASSET = re.compile(r"[0-9a-f]{64}\.(?:mp4|png)")
+
+
+def _stamp(fd):
+    s = os.fstat(fd)
+    if not stat.S_ISREG(s.st_mode):
+        raise ValueError("Not a regular recording")
+    return s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns, s.st_ctime_ns
+
+
+@contextmanager
+def _recording(path, roots):
+    """Walk from a selected directory, refusing links even if an entry is swapped."""
+    if ".." in path.parts or path.suffix.lower() not in FORMATS:
+        raise ValueError("Unsupported media path")
+    root = next((r for r in roots if r in path.parents), None)
+    if root is None:
+        raise ValueError("Outside selected media folders")
+    flags = os.O_RDONLY | os.O_NOFOLLOW
+    with ExitStack() as stack:
+        parent = None
+        # Pin every ancestor, including the selected root, so a swapped
+        # parent cannot redirect a later descriptor open.
+        for component in path.parts[:-1]:
+            parent = os.open(component, flags | os.O_DIRECTORY, dir_fd=parent)
+            stack.callback(os.close, parent)
+        fd = os.open(path.name, flags | os.O_NONBLOCK, dir_fd=parent)
+        stack.callback(os.close, fd)
+        _stamp(fd)
+        yield fd
+
+
+def _verify(fd, clip, checked):
+    stamp = _stamp(fd)
+    path = clip["path"]
+    if path in checked:
+        if stamp != checked[path]:
+            raise ValueError("Recording changed during review")
+        return
+    if stamp[2] != clip["bytes"] or not re.fullmatch("[0-9a-f]{64}", clip.get("sha256") or ""):
+        raise ValueError("Size changed or scan hash missing")
+    digest = hashlib.sha256()
+    while chunk := os.read(fd, 4 << 20):
+        digest.update(chunk)
+    if digest.hexdigest() != clip["sha256"] or _stamp(fd) != stamp:
+        raise ValueError("Recording no longer matches saved scan")
+    checked[path] = stamp
+    os.lseek(fd, 0, os.SEEK_SET)
+
+
+def options(parser, saved=False):
+    parser.add_argument("--av-previews",action="store_true",help="prepare private motion and audio excerpts")
+    parser.add_argument("--av-max-mib",type=int,default=96,metavar="MIB",help="media budget per page (1–512)")
+    parser.add_argument("--item",type=int,action="append",default=[],help="only this review item (1-based, repeatable)")
+    parser.add_argument("--context",type=int,default=2,metavar="SECONDS",help="context per side (2–5)")
+    if saved:
+        parser.add_argument("--previews",type=int,default=6,metavar="N",help="maximum excerpts (0–24)")
+        parser.add_argument("--no-cache",action="store_true",help="skip saved playback cache")
+
+
+def validate(parser,args):
+    if not 1 <= args.av_max_mib <= 512 or not 2 <= args.context <= 5 or any(i<1 for i in args.item):
+        parser.error("Choose 1–512 MiB, 2–5 seconds of context and positive item numbers")
+    if not args.av_previews and (args.item or args.context != 2):
+        parser.error("--item and --context require --av-previews")
+
+
+def _hash(obj):
+    return hashlib.sha256(json.dumps(obj,sort_keys=True,separators=(",",":")).encode()).hexdigest()
+
+
+def _identity(report):
+    # Bind the presentation order as well as the report. Changes to the
+    # guide must never attach an old movie to a different pair of files.
+    queue = [[q["pair"],[f["path"] for f in q["files"]]] for q in questions(absolute_report(report))]
+    return _hash([{k:v for k,v in report.items() if k != "previews"},queue])
+
+
+def _private(path):
+    path.mkdir(mode=0o700,exist_ok=True)
+    if path.is_symlink() or path.resolve(strict=True) != path or path.stat().st_mode & 0o077:
+        raise ValueError("Unsafe playback folder. Choose a private local destination.")
+    return path
+
+
+def _write(path, data):
+    # A complete immutable file becomes visible in one operation. Never
+    # truncate a previous review, even after interruption or competing jobs.
+    with tempfile.NamedTemporaryFile(dir=path.parent) as tmp:
+        tmp.write(data)
+        tmp.flush()
+        os.fsync(tmp.fileno())
+        os.link(tmp.name,path)
+
+
+def _read(path, cap):
+    if path.parent.is_symlink() or path.parent.resolve(strict=True) != path.parent:
+        raise ValueError("Unsafe asset folder")
+    with os.fdopen(os.open(path,os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK),"rb") as f:
+        stamp = _stamp(f.fileno())
+        if not 0 < stamp[2] <= cap or os.fstat(f.fileno()).st_nlink != 1:
+            raise ValueError("Unsafe asset size or link")
+        data = f.read(cap+1)
+        if len(data) != stamp[2] or stamp != _stamp(f.fileno()):
+            raise ValueError("Asset changed while reading")
+        return data
+
+
+def _asset(folder, name):
+    if not isinstance(name,str) or not ASSET.fullmatch(name):
+        raise ValueError("Invalid local asset reference")
+    data = _read(folder/name,12 << 20)
+    if hashlib.sha256(data).hexdigest() != name[:64]:
+        raise ValueError("Damaged preview asset")
+    return data
+
+
+def _names(sample):
+    if sample["picture"]:
+        yield sample["picture"]
+    for t in sample["tracks"]:
+        yield t["file"]
+    for still in sample["stills"]:
+        yield from still["images"]
+
+
+def _receipt(folder,key,value):
+    body = dict(version=RENDERER,key=key,value=value)
+    data = json.dumps(body,separators=(",",":"),allow_nan=False).encode()
+    # Repeated enrichment with unchanged selections should not grow the index.
+    digest = hashlib.sha256(data).hexdigest()
+    latest = max(folder.glob(f"{key}-*.json"),default=None)
+    if latest and latest.name.endswith("-"+digest+".json"):
+        try:
+            if _read(latest,8 << 20) == data:
+                return
+        except (OSError,ValueError):
+            pass
+    _write(folder/f"{key}-{time_ns()}-{digest}.json",data)
+
+
+def _load(folder,key):
+    """Read only bounded, local receipts. Never import paths or markup from a page."""
+    if not folder.is_dir() or folder.is_symlink() or folder.resolve() != folder:
+        return
+    for path in sorted(folder.glob(f"{key}-*.json"),reverse=True)[:8]:
+        try:
+            data = _read(path,8 << 20)
+            if not path.name.endswith("-"+hashlib.sha256(data).hexdigest()+".json"):
+                continue
+            body = json.loads(data)
+            if body["version"] == RENDERER and body["key"] == key:
+                yield body["value"]
+        except (OSError,ValueError,TypeError,KeyError,RecursionError):
+            continue
+
+
+def restore(report, directory, budget=96, limit=MAX_CLIPS):
+    """Reopen with no FFmpeg or media access. Missing copies fall back to stills."""
+    folder = directory/FOLDER
+    for receipt in _load(folder,_identity(report)):
+        try:
+            entries = {}
+            total = count = 0
+            seen = set()
+            for index,entry in receipt.items():
+                current = entries[int(index)] = dict(samples=[],notice=entry.get("notice",""),folder=FOLDER)
+                for sample in entry["samples"]:
+                    names = set(_names(sample))-seen
+                    if count >= limit:
+                        current["notice"] = "More samples were omitted by the playback limit."
+                        continue
+                    try:
+                        size = sum(len(_asset(folder,name)) for name in names)
+                        if total+size > budget << 20:
+                            raise ValueError("Playback budget reached")
+                    except (OSError,ValueError):
+                        current["notice"] = "Saved playback is unavailable. Check stills and original recordings."
+                        continue
+                    seen.update(names)
+                    total += size
+                    count += 1
+                    current["samples"].append(sample)
+            return entries
+        except (KeyError,ValueError,TypeError,AttributeError,RecursionError):
+            continue
+    return {}
+
+
+def _cached(folders,key):
+    for folder in folders:
+        for sample in _load(folder,key):
+            try:
+                assets = {name:_asset(folder,name) for name in set(_names(sample))}
+                if assets:
+                    return sample,assets
+            except (KeyError,TypeError,ValueError,OSError):
+                continue
+    return None
+
+
+def _key(pair,w,tool):
+    inputs = [[c["sha256"],c.get("audio",[]),c.get("streams",[])] for c in pair]
+    return _hash([RENDERER,tool,inputs,w.starts,w.frames,str(w.rate),
+                  w.marks if w.kind=="Picture" and w.total<=5 else []])
+
+
+def _publish(folder,assets,used,remaining):
+    size = sum(len(data) for name,data in assets.items() if name not in used)
+    if size > remaining:
+        raise ValueError("Preview byte budget reached")
+    for name,data in assets.items():
+        if name in used:
+            continue
+        try:
+            _write(folder/name,data)
+        except FileExistsError:
+            _asset(folder,name)
+    used.update(assets)
+    return size
+
+
+def _schedule(report,clips,items,context,result):
+    queue = []
+    for index,item in enumerate(questions(report)):
+        if (items and index+1 not in items) or item["pair"] is None or item["kind"] == "copy":
+            continue
+        if report["pairs"][item["pair"]]["type"]=="byte-identical":
+            continue
+        entry = result[index] = dict(samples=[])
+        try:
+            pair = [clips[f["path"]] for f in item["files"]]
+            windows = plan(item,report,clips,context)
+            if not windows:
+                entry["notice"] = "No reliable synchronized range. Check the full evidence and original files."
+                continue
+            for rank,w in enumerate(windows):
+                queue.append((rank,index,pair,w))
+        except (ValueError,KeyError,TypeError,ArithmeticError,IndexError):
+            entry["notice"] = "Uncertain timing. Inspect the original recordings independently."
+    # Give each pair one turn before returning for more windows.
+    return sorted(queue,key=lambda t:t[:2])
+
+
+def build(report, roots, directory, limit, *, budget=96, items=(), context=2,
+          cache=True, workspace=None):
+    """Verify content before cache lookup and fail closed on changes or disconnects."""
+    if not roots or not 1 <= limit <= MAX_CLIPS or not 1 <= budget <= 512:
+        raise ValueError("Choose media folders and a valid playback budget")
+    if shutil.disk_usage(directory).free < MAX_WORK+(budget << 20)+(64 << 20):
+        raise ValueError("Insufficient workspace for private previews")
+    started = monotonic()
+    saved = report
+    report = absolute_report(report)
+    clips = {c["path"]:c for c in report["clips"]}
+    if len(clips) != len(report["clips"]):
+        raise ValueError("Ambiguous recording paths in scan")
+    identity = _identity(saved)
+    result,checked,used,failed = {},{},set(),set()
+    queue = _schedule(report,clips,items,context,result)
+    if not queue:
+        return result
+    folder = (_private(directory/FOLDER) if cache else
+              Path(tempfile.mkdtemp(dir=directory,prefix="av-")))
+    folders = [folder]
+    if cache and workspace and workspace != directory:
+        folders.append(workspace/FOLDER)
+    tool = subprocess.check_output(["ffmpeg","-version"],timeout=15).decode().splitlines()[0]
+    encoders = subprocess.check_output(["ffmpeg","-hide_banner","-encoders"],timeout=15)
+    if b" libx264 " not in encoders or b" aac " not in encoders:
+        raise ValueError("Playback needs FFmpeg with libx264 and AAC")
+    attempts = hits = size = 0
+    for rank,index,pair,w in queue:
+        entry = result[index]
+        entry["folder"] = folder.name
+        if index in failed:
+            continue
+        if attempts >= limit:
+            entry["notice"] = "Playback count limit reached. Check the complete ranges below."
+            continue
+        try:
+            with ExitStack() as stack:
+                fds = [stack.enter_context(_recording(Path(c["path"]),roots)) for c in pair]
+                if len({_stamp(fd)[:2] for fd in fds}) != len(fds):
+                    raise ValueError("Ambiguous paths refer to the same recording")
+                for fd,c in zip(fds,pair):
+                    if c["path"] not in checked:
+                        print(f"Checking SHA-256 · {c['path']}",file=sys.stderr,flush=True)
+                    _verify(fd,c,checked)
+                attempts += 1
+                print(f"Excerpt {attempts}/{limit} · item {index+1} · {w.kind}",file=sys.stderr,flush=True)
+                key = _key(pair,w,tool)
+                hit = _cached(folders,key) if cache else None
+                if hit:
+                    sample,assets = hit
+                    hits += 1
+                else:
+                    with tempfile.TemporaryDirectory(dir=directory,prefix="motion-") as work:
+                        sample,paths = movie(Path(work),fds,pair,w)
+                        assets = {name:p.read_bytes() for name,p in paths.items()}
+                for fd,c in zip(fds,pair):
+                    _verify(fd,c,checked)
+                size += _publish(folder,assets,used,(budget << 20)-size)
+                if cache and not hit:
+                    _receipt(folder,key,sample)
+                entry["samples"].append(dict(sample,starts=w.starts,frames=w.frames,rate=float(w.rate),
+                                              marks=w.marks,cue=w.cue,label=w.label,kind=w.kind,
+                                              total=w.total,event=w.event))
+        except (OSError,subprocess.SubprocessError,ValueError,TypeError,KeyError,IndexError,ArithmeticError) as exc:
+            reason = str(exc) if type(exc) is ValueError else "Read or decoder failure"
+            entry["notice"] = f"Playback unavailable. {reason}. Check the originals."
+            print(f"Item {index+1} · {reason}",file=sys.stderr)
+            failed.add(index)
+    for name,stamp in checked.items():
+        with _recording(Path(name),roots) as fd:
+            if _stamp(fd) != stamp:
+                raise ValueError("Media changed before playback publication")
+    if cache and any(e["samples"] for e in result.values()):
+        _receipt(folder,identity,result)
+    print(f"Playback · {size:,} media bytes · {hits} cache hits · {monotonic()-started:.2f} s",file=sys.stderr)
+    return result
+
+
+def prepare(report,roots,directory,args,workspace=None):
+    if not args.av_previews or args.previews == 0:
+        return {}
+    try:
+        return build(report,roots,directory,min(args.previews,MAX_CLIPS),budget=args.av_max_mib,
+                     items=args.item,context=args.context,cache=not args.no_cache,workspace=workspace)
+    except (OSError,ValueError,subprocess.SubprocessError) as exc:
+        print(f"Playback unavailable. {exc}. Retaining the evidence-only review.",file=sys.stderr)
+        return {}
