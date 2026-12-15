@@ -1,0 +1,78 @@
+# Private archive pilots
+
+Verification reads its selected roots and writes only to a separate audit.
+It never creates source sidecars, reorganizes recordings or changes tags.
+Use a stable read-only mount where possible. The OS may update access times.
+Image failing media before a sustained scan.
+
+## Run and resume
+
+```bash
+audit="$HOME/LocalReview"
+./tapeshift.sh pilot --source "/Volumes/Capture/Card A" \
+  --derivative "/Volumes/Exports/Batch 1" --finder-tags \
+  --expect deinterlaced --expect proxy --output "$audit" --preflight
+```
+
+1. Review inventory and storage estimates on stderr. Repeat without
+   `--preflight` to scan and create the audit directory. Use `--jobs 1` for
+   slow mounts. The displayed ETA estimates remaining files from the average
+   so far. Large clips, comparison and preview time can dominate.
+2. Open the printed report. The cache, temporary PCM, HTML, thumbnails and
+   JSON are private. Use a local, access-controlled parent directory.
+3. Add `--resume` to repeat with the same roots and output. To compare against
+   the initial report, also pass `--compare-report "$audit/report.json"`.
+   Read the new report path from stdout. Prior reports remain in place.
+
+Repeat either folder option as needed. Use positional folders for mixed trees
+or `--choose` for a single native macOS folder picker. Nested explicit roles
+override a broader selection. A role describes an input's purpose. It does
+not establish a relationship. Only the selected directories are traversed,
+even if the displayed common path is much broader. Roots cannot be symlinks.
+Nested links and irregular media files are skipped. Missing or inaccessible
+roots stop preflight. A changed or skipped inventory suppresses candidates.
+
+On macOS the optional default pilot output is
+`~/Library/Application Support/TapeShift/reports/pilot`. Linux uses
+`$XDG_DATA_HOME/TapeShift/reports/pilot` or the equivalent under
+`~/.local/share`. Set `--output` for a different local workspace. Choose a
+new directory for each independent selection. A matching cache verifies
+the selected roots on resume. The CLI never guesses a replacement drive.
+
+## Space and recovery
+
+The pilot estimates PCM at four bytes per sample per channel, using the
+longer reported track or container duration. At 48 kHz stereo that is
+1.38 GB per hour. It adds a 25% PCM margin, 32 kB per second of known
+duration and a 2 GiB reserve. An unknown duration budgets at least 1 GiB
+or the input size for PCM. These are estimates. Compressed inputs, inaccurate
+headers and concurrent writes can exceed them. Cached scans also check space
+because new comparisons may need PCM. Watch free space, keep reports private,
+and use smaller selections if required.
+
+On interruption, reconnect the same storage and repeat with `--resume`.
+Completed rows survive normal interrupts. Invalid cache checksums force
+reanalysis. If SQLite itself is damaged, keep that audit for investigation
+and run a fresh scan with another output. Do not reuse untrusted caches.
+Use the same approach after changing scope. A prior report can identify
+matching content at another path or absence at a previous path within
+the same complete scope. Absence elsewhere does not prove loss.
+
+## Finder review
+
+`--finder-tags` reads macOS user-tag plists and legacy FinderInfo **after**
+analysis. Numeric red (6) means suspected discard and yellow (5) means
+suspected keeper. Localized or custom text alone never assigns meaning.
+Both colors produce a conflict. Inaccessible or malformed metadata stays
+unresolved. SMB and external filesystems can omit attributes. An untagged
+result only describes the attributes visible on this mount.
+
+Review red recordings without full verified coverage first, then yellow
+recordings with errors. A path-order tie between identical copies says
+nothing about health. The tag comparison can disagree about which copy is
+retained even when both contain exactly the same bytes. Tags never enter
+fingerprints, pair scoring or keeper selection. A resume reads them again.
+
+Exit 0 means a report was produced without skipped paths. Inspect individual
+issues even on success. Exit 1 indicates incomplete scan coverage, 2 indicates
+a setup or operational error, and 130 indicates an interrupted scan.

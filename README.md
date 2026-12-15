@@ -9,7 +9,29 @@ flags possible damage and shows discrepant frames side by side.
 Use Python 3.10+ and FFmpeg/FFprobe 6+ with `prores_ks`. On macOS, run
 `brew install python ffmpeg`. On Linux, install the equivalent packages.
 The Python code uses the standard library. You can replace `./tapeshift.sh`
-with `python3 tapeshift.py` in any command below.
+with `python3 tapeshift.py` when that interpreter meets the minimum. The
+launcher checks PATH and common Homebrew locations for a compatible Python.
+
+## Start with a read-only pilot
+
+Select folders independently. Keep the audit on local storage outside every
+input. No directory layout or complete set of derivatives is required.
+
+```bash
+audit="$HOME/TapeShift-audit"
+./tapeshift.sh pilot --source "/Volumes/Tapes/Card A" \
+  --source "/Volumes/Tapes/Card B" --derivative "/Volumes/Edits/Exports" \
+  --finder-tags --preflight --output "$audit"
+```
+
+Remove `--preflight` to run. Add `--resume` to that command to repeat or
+continue with fresh SHA-256 checks. Open the printed HTML path. See the
+[pilot guide](PILOT.md) for storage planning, multi-folder selection,
+Finder review, working with disconnected volumes and comparing inventories.
+
+**Keep originals, sidecars and independent backups.** A candidate is a prompt
+for human review. Matching pixels can hide tape metadata, audio errors and
+concealment. TapeShift never cleans up an archive.
 
 ## Verify a tape folder
 
@@ -64,8 +86,13 @@ and deinterlacing pass when both are needed. Every newly encoded MOV in
 `<clip>.mov.tapeshift.json` recording source and output hashes, encoding
 settings and validation results. Keep these records beside their MOVs.
 
+- `--encoder prores_ks` is the archival default. Use
+  `--encoder prores_videotoolbox` for strict Apple hardware or
+  `--encoder auto` to prefer hardware with limited, pre-publication fallback.
+  [Quality and hardware guidance](BENCHMARK.md) explains the tradeoffs.
 - `--jobs N` controls concurrent files (up to four by default).
   `--threads N` sets FFmpeg threads per encoder (default two).
+  `--decoder-threads` and `--filter-threads` override the shared thread setting.
 - `--color-profile minidv|hi8|pal` selects color tags. PAL uses BT.470 BG
   matrix and primaries with gamma 2.8 transfer.
 - `--deinterlace frame|bob` gives one frame per input frame by default or
@@ -94,6 +121,9 @@ thread counts and request a separate hardware-only VideoToolbox trial.
 ./tapeshift.sh benchmark --videotoolbox --output "$HOME/Desktop/TapeShift-bench-$(date +%Y%m%d-%H%M%S).json"
 ```
 
+Run `./tapeshift.sh benchmark --quality-only --output "$HOME/dv-test.json"`
+for frame measurements and a private HTML comparison. Choose a fresh filename.
+
 The [benchmark](BENCHMARK.md) generates temporary DV clips and leaves production
 settings unchanged. Check the hardware result separately. Availability and
 performance depend on the Mac and FFmpeg build. Local encode timings do not
@@ -106,6 +136,7 @@ python3 -m unittest discover -s tests -v
 bash -n tapeshift.sh
 ```
 
-Synthetic Linux tests cover the software workflow. Real capture, Apple Silicon,
-Windows and NAS validation remain open. See [CHANGELOG.md](CHANGELOG.md) and
-[LICENSE](LICENSE).
+The tests use disposable synthetic fixtures. A hardware test runs on supported
+macOS hosts and reports a skip elsewhere. Field evidence remains limited to
+selected media and storage. Test your own captures, NLE and backup workflow.
+See [CHANGELOG.md](CHANGELOG.md) and [LICENSE](LICENSE).

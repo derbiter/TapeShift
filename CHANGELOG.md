@@ -1,6 +1,12 @@
 # Changelog
 
 ## Unreleased (draft)
+- Multi-root pilots with storage preflight, optional Finder validation and prior inventory comparisons.
+- Multiple decoded matching regions, PCM landmarks, DV timecode checks and experimental Sony index hints.
+- Searchable offline evidence, timelines and scope-aware derivative expectations. Report schema 3.
+- Optional hardware-only VideoToolbox ProRes, guarded automatic fallback, explicit 10-bit conversion and validated color tags.
+- Version 2 records with encoder decisions, stream details and hash-based source relocation. Version 1 remains readable.
+- Synthetic NTSC/PAL quality matrices and optional isolated SD DV excerpts with frame metrics and private images.
 - Read-only video/PCM overlap and archival integrity verification.
 - Shared Python CLI, standard-library concurrency and timeouts, and single-pass dual-output transcodes.
 - Full-duration exports by default, optional bob deinterlacing, stricter validation, collision checks, and actual dry runs.
