@@ -1,7 +1,10 @@
 # Changelog
 
 ## v2.0.0 (unreleased draft)
-- `--version` and newly created transcode records now share the application version. Schema versions are independent.
+- The current build identifies itself as `2.0.0-dev.1` in the CLI, new scan and benchmark reports, review HTML and newly written transcode records. Schema versions are independent.
+- Optional synchronized A/B playback with frame stepping, channel-preserving listening, common-scale waveforms, separate source stills and explicit coverage.
+- Private playback folders, content-bound caching and offline reopening. Enrich trusted schema 3 or 4 reports with explicit media roots and fresh SHA-256 checks.
+- Migration from v1.3.1 retains the Bash launcher and requires Python 3.10+. Keep the modules and review assets together. Existing reports and provenance sidecars stay in place.
 - Multi-root pilots with storage preflight, optional Finder validation and prior inventory comparisons.
 - Multiple decoded matching regions, PCM landmarks, DV timecode checks and experimental Sony index hints.
 - Guided offline review with saved decisions, sampled frame comparisons and optional change highlighting.

@@ -1,8 +1,9 @@
 # TapeShift Verify (experimental)
 
 Run after ingest of a Sony HVR-MRC1 CompactFlash recording, or on an existing
-transcoded archive. Verification is independent of the transcoder. It does not create media derivatives, tag files, rename,
-move, trim, delete or overwrite archive files.
+transcoded archive. Verification is independent of the transcoder. It never
+tags, renames, moves, trims, deletes or overwrites archive files. Optional
+playback copies live in the private audit folder.
 
 ## Quick start (macOS)
 
@@ -47,6 +48,25 @@ Use the same original archive and audit paths. Keep the hidden
   scan with no persistent cache or images, use a new output directory with
   `--no-cache --previews 0`. This still writes both reports. Disabling previews
   on a later run leaves existing images in previous reports and the cache.
+
+## Optional playback
+
+```bash
+./tapeshift.sh verify "/Volumes/Archive/Tape 01" --output "$HOME/Tape01-playback" \
+  --av-previews --previews 6 --av-max-mib 96
+```
+
+Motion rendering runs after comparisons, integrity checks, Finder validation
+and keeper selection. The output JSON excludes preview media. Without
+`--av-previews` the existing JPEG workflow remains the default. Set
+`--previews 0` to omit new stills and movies. Playback uses one renderer
+at a time, independently of scan jobs and transcode threading.
+
+The [review guide](QC.md) explains timing, supported audio layouts and
+coverage. To add playback to an existing report, use the explicit
+[enrichment command](PILOT.md#add-playback-to-a-saved-pilot). It reads
+only approved, hash-checked recordings. Votes and playback success
+never change the scan result.
 
 ## What it does
 

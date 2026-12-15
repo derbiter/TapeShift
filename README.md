@@ -1,6 +1,6 @@
 # TapeShift 2.0.0
 
-Development version on the archive verification branch. Run `./tapeshift.sh --version` to check your checkout.
+Unreleased development build `2.0.0-dev.1`. Run `./tapeshift.sh --version` to check your checkout.
 
 TapeShift converts DV and AVI captures into ProRes HQ masters and proxies.
 Its experimental read-only verifier compares original captures and derivatives,
@@ -27,6 +27,24 @@ For a custom audit, use `./tapeshift.sh review "$HOME/TapeShift-audit" --open`
 or pass its `report.json`. On Linux, open the printed HTML path yourself.
 This creates a new page from saved evidence without reading the recordings,
 running FFmpeg or repeating the scan. The archive can stay disconnected.
+Keep the HTML beside its private `tapeshift-av/` folder for offline playback.
+Without playable assets, use the stills and frame cues.
+
+### Add motion and sound to a saved scan
+
+With the drives mounted, select the folders TapeShift may read. Repeat
+`--media-root` as needed or use `--choose` on macOS.
+
+```bash
+./tapeshift.sh review "$HOME/TapeShift-audit" --av-previews \
+  --media-root "/Volumes/Tapes/Card A" --media-root "/Volumes/Edits/Exports" --open
+```
+
+TapeShift checks selected files against their saved SHA-256 before preparing
+short, synchronized A/B movies. It writes a new page outside the archive.
+Use `--item 2 --context 4` to focus on the second review item with more
+context. Creating movies requires FFmpeg with libx264 and AAC.
+`--previews 6 --av-max-mib 96` are the default count and media limits.
 
 Compare the frames and check the full paths, then choose **Agree**,
 **Disagree** or **Decide later**. **Save review** downloads your notes.
@@ -45,7 +63,8 @@ audit="$HOME/TapeShift-audit"
   --finder-tags --preflight --output "$audit"
 ```
 
-Remove `--preflight` to run. Add `--resume` to that command to repeat or
+Remove `--preflight` to run. Add `--av-previews` to include motion and sound
+on a new pilot or verification. Add `--resume` to that command to repeat or
 continue with fresh SHA-256 checks. The printed HTML already includes the
 guided review. The [pilot guide](PILOT.md) covers storage planning,
 folder selection, Finder tags, offline review and inventory comparisons.
@@ -93,6 +112,19 @@ Verification never modifies media. Keep AVI/DV originals, IDX sidecars and
 independent backups. Inspect flagged frames and audio before any cleanup.
 TapeShift has no deletion or quarantine command.
 
+## Moving from v1.3.1
+
+Keep the entire checkout together, including the Python modules, CSS,
+JavaScript and player template. The same Bash launcher now needs Python
+3.10 or later. Existing positional folder arguments still transcode.
+Use `verify`, `pilot` or `review` for read-only archive work.
+
+The default export runs to the end. Use `--max-duration 00:19:45` only
+to reproduce the historical limit. Software ProRes remains the default.
+VideoToolbox is optional. New MOVs get portable provenance sidecars.
+Existing exports and old records stay in place. Verification and review
+do not generate missing manifests or repair old exports.
+
 ## Transcode
 
 ```bash
@@ -122,9 +154,7 @@ settings and validation results. Keep these records beside their MOVs.
   timestamped logs and `--retry FILE` for one source path per line.
 - `--clean-tmp-on-fail` removes the failed job's temporary MOVs.
 
-**Duration change from v1.3.1**. Exports now use the full source by default.
-Use `--max-duration 00:19:45` only to reproduce the old cap. FAT32 source
-splits stay separate. Choose storage that supports large ProRes files.
+FAT32 source splits stay separate. Choose storage that supports large ProRes files.
 
 The transcoder skips existing MOVs without validating or backfilling them.
 `--overwrite` replaces derivatives and their TapeShift records after output

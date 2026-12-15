@@ -70,6 +70,48 @@ On macOS, `--open` launches the page. Otherwise open the printed path.
 The page reflects the original scan. Use `--resume` on the pilot command
 with storage connected to check current files and Finder tags again.
 
+## Add playback to a saved pilot
+
+To create short excerpts from mounted recordings, pass a trusted schema 3
+or 4 report and the specific folders you want to authorize. The scan may
+contain other folders. Only selected regular files inside the approved
+roots can supply media. Use direct paths without symlinks.
+
+```bash
+./tapeshift.sh review "$audit/report.json" --av-previews \
+  --media-root "/Volumes/Capture/Card A" --media-root "/Volumes/Exports/Batch 1" \
+  --previews 6 --av-max-mib 96 --open
+```
+
+For the default pilot on macOS, `./tapeshift.sh review --av-previews --choose --open`
+prompts for a folder. Repeat `--choose` for another. To concentrate on
+one suggestion, use its number in the review menu.
+
+```bash
+./tapeshift.sh review "$audit/report.json" --av-previews \
+  --media-root "/Volumes/Capture/Card A" --item 3 --context 4 --open
+```
+
+Run the same enrichment again after interruption. TapeShift recomputes
+the SHA-256 of each selected recording, then checks the cached assets.
+A changed file, ambiguous path, broken link or absent volume may prevent
+playback. An enrichment with no usable excerpts returns status 1 and
+still prints the new evidence page if the inputs and output are valid.
+Check individual warnings even when some excerpts succeed.
+
+For new scans, append `--av-previews` to the pilot command without
+`--preflight`. The JSON is saved before optional playback rendering.
+After an interruption, use that JSON with `review` to finish enrichment
+or repeat the full pilot with `--resume`. Only a new scan refreshes
+Finder tags, inventory and keeper evidence.
+
+Keep the page and its adjacent playback directory together. Leave
+`report.json` and `report.html` in the audit for future offline rebuilds.
+`review --open` checks saved playback digests in the page destination.
+If you choose another destination, copy the playback directory there
+first or expect a stills-only page. Store these files on private local
+storage and keep them out of shared folders and source control.
+
 ## Space and recovery
 
 The pilot estimates PCM at four bytes per sample per channel, using the
