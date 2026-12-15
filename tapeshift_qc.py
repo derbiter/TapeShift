@@ -4,6 +4,7 @@ from collections import defaultdict
 from fractions import Fraction
 from heapq import nsmallest
 import html
+import hashlib
 import json
 from pathlib import Path
 import re
@@ -171,20 +172,131 @@ details:target{outline:2px solid #14786f}
 """
 
 
+_SCRIPT = """
+const filter = document.getElementById('search');
+const warnings = document.getElementById('warnings');
+function refresh(){
+  const q=filter.value.toLowerCase().trim();
+  for(const row of document.querySelectorAll('tbody tr,.entry')){
+    row.hidden=(!row.textContent.toLowerCase().includes(q)) ||
+      (warnings.checked && row.closest('#finder') && !row.classList.contains('warning'));
+  }
+}
+filter.oninput=refresh;
+warnings.onchange=refresh;
+for (const table of document.querySelectorAll('table')){
+  [...table.querySelectorAll('th')].forEach((th,i)=>{
+    const button=document.createElement('button');
+    button.textContent=th.textContent+' ↕';
+    th.replaceChildren(button);
+    let dir=1;
+    button.onclick=()=>{
+      const body=table.tBodies[0];
+      [...body.rows].sort((a,b)=>dir*a.cells[i].innerText.localeCompare(
+        b.cells[i].innerText,undefined,{numeric:true})).forEach(r=>body.appendChild(r));
+      dir*=-1;
+    };
+  });
+}
+"""
+
+_STYLE += """
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:.6rem}
+.stats div{display:grid;background:#12363c;color:#cae4e0;padding:1rem;border-radius:10px}
+.stats b{font-size:1.3rem;color:white;font-variant-numeric:tabular-nums}
+input[type=search]{padding:.7rem;border:1px solid #87aea9;border-radius:6px;width:min(100%,360px)}
+button{font:inherit;color:inherit;border:none;background:none;padding:0;cursor:pointer}
+.warning{border-left:5px solid #c24e21;background:#fff6ed}
+.strip{height:12px;border-radius:2px;position:relative;background:#d7e1e1;overflow:hidden}
+.strip span{position:absolute;height:100%;background:#148175}
+.strip .damage{background:#c74224;z-index:1}
+.timeline{padding:.7rem 1rem;font:13px/1.6 ui-monospace,monospace}
+.timeline em{float:right}label{display:inline-block;padding:.5rem}
+"""
+
+
+def _summary(report):
+    s = report["summary"]
+    counts = s["candidates"]
+    items = [("Recordings",s["recordings"]),("Originals",s["originals"]),
+             ("Derivatives",s["derivatives"]),("Known duration",_time(s["seconds"])),
+             ("Media",f'{s["media_bytes"]/1e9:.2f} GB'),("Integrity review",s["issues"]),
+             ("Byte candidates",counts.get("byte-identical",0)),
+             ("Contained candidates",counts.get("contained overlap",0)),
+             ("Partial pairs",s["pairs"].get("partial overlap",0)),
+             ("Unresolved derivatives",s["unresolved_derivatives"]),
+             ("Check truncation",s["possible_truncations"]),("Recovery pairs",s["recovery_pairs"]),
+             ("Finder warnings",s["finder_warnings"] if "finder" in report else "Off"),
+             ("Analysis reused",report["cache"]["hits"]),
+             ("Elapsed",_time(report["elapsed_seconds"]))]
+    cards = "".join(f"<div><b>{_escape(v)}</b>{k}</div>" for k,v in items)
+    return (f'<div class="stats">{cards}</div>'+_detail("Coverage and candidate totals",s)+
+            '<label>Search tables and evidence <input type="search" id="search"></label>'
+            '<a href="#finder">Finder</a> · <a href="#integrity">Integrity</a> · '
+            '<a href="#overlap">Overlaps</a>')
+
+
+def _finder(section):
+    parts = ['<div id="finder"><h2>Finder review</h2><p>'+_escape(section["note"])+'</p>',
+             _detail("Tag and outcome totals",section["counts"]),
+             '<label><input type="checkbox" id="warnings"> Show Finder warnings only</label>']
+    for r in section["rows"]:
+        cls = "entry warning" if r["outcome"]=="warning" else "entry"
+        parts.append(_detail(f'{r["status"]} · {r["path"]} · {r["reason"]}',r,f'class="{cls}"'))
+    return "".join(parts)+"</div>"
+
+
+def _timeline(p,clips):
+    rows = []
+    if "comparison_rate" in p:
+        return "<p>Alternate-frame sampling. Unchecked fields are omitted from timelines.</p>"
+    for side in ("a","b"):
+        c = clips[p[side]]
+        n = c["frames"]
+        if not n:
+            continue
+        rate = Fraction(c["rate"])
+        tracks = []
+        def bar(start,end,cls):
+            if 0 <= start < end <= n:
+                title = f"Frames [{start}, {end})"
+                if rate:
+                    title += f" · {_time(float(start/rate))} – {_time(float(end/rate))}"
+                tracks.append(f'<span class="{cls}" title="{title}" '
+                              f'style="left:{100*start/n:.7f}%;width:{100*(end-start)/n:.7f}%"></span>')
+        for region in p.get("regions",[]):
+            bar(*region[side],"match")
+        dv = c.get("dv",{})
+        if dv.get("frames_checked")==n and dv.get("status")!="incomplete":
+            for kind,events in dv.get("ranges",{}).items():
+                if kind!="timecode_break":
+                    for start,end in events:
+                        bar(start,end,"damage")
+        rows.append(f'<div class="timeline"><em>{_time(c["duration"])}</em>{_escape(c["path"])}'
+                    f'<div class="strip">{"".join(tracks)}</div></div>')
+    return "".join(rows)
+
+
 def report_html(report):
     """Render plain, escaped, self-contained HTML without touching media."""
     clips, pairs, candidates = report["clips"], report["pairs"], report["candidates"]
+    signature = base64.b64encode(hashlib.sha256(_SCRIPT.encode()).digest()).decode()
     out = ['<!doctype html><html lang="en"><head><meta charset="utf-8">'
            '<meta name="viewport" content="width=device-width, initial-scale=1">'
            '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; '
-           'img-src data:; style-src \'unsafe-inline\'">'
+           f"img-src data:; style-src 'unsafe-inline'; script-src 'sha256-{signature}'\">"
            f'<title>TapeShift Verify</title><style>{_STYLE}</style></head><body>',
            '<header><h1>TapeShift Verify</h1>Read-only archive audit</header>',
            f'<code>{_escape(report.get("root", ""))}</code>',
            f'<p>{len(clips)} clips · {len(pairs)} overlap findings · {len(candidates)} review candidates · '
            f'{report["potential_logical_bytes"]/1e9:.2f} GB in candidate files</p>',
            '<section>Keep originals and IDX sidecars. Review differences and independently verify backups '
-           'before any cleanup. A scan can miss overlaps. Candidate sizes are logical file sizes. No media changed.</section>']
+           'before any cleanup. A scan can miss overlaps. Logical bytes do not guarantee reclaimed space. '
+           'TapeShift did not write to the media.</section>']
+    if "summary" in report:
+        out.append(_summary(report))
+    if "finder" in report:
+        out.append(_finder(report["finder"]))
     if report["skipped"]:
         out.append('<section>Incomplete coverage. Check skipped paths.</section>' + _detail("Skipped paths", report["skipped"]))
     for key in ("scope", "cache"):
@@ -210,18 +322,28 @@ def report_html(report):
     out.append(_table(["File", "Recommendation"], report["recommendations"].items()))
     out.append('<h2 id="overlap">Overlap evidence</h2><p>Mismatch ranges start at the overlap origin '
                'and exclude the end frame. For 2× comparisons, each step advances two frames on the faster side. '
-               'Approximate matches require review.</p>')
+               'Teal marks matching runs, gray unverified intervals, orange estimated DV issue positions. '
+               'Approximate matches require review. Expand for zero-based ranges.</p>')
+    lookup = {c["path"]:c for c in clips}
     for i, p in enumerate(pairs):
         evidence = ("Sampled at alternate frames" if "comparison_rate" in p else
                     f'{p["exact_frames"]}/{p["frames"]} exact frames')
         status = "Verified overlap" if p["verified"] else "Review required"
         label = f'{p["type"]} · {p["a"]} ↔ {p["b"]} | {evidence} | {p["audio"]["status"]} | {status}'
-        out.append(_detail(label, p, f'id="pair-{i}"'))
+        out.append(f'<details id="pair-{i}" class="entry"><summary>{_escape(label)}</summary>'
+                   +_timeline(p,lookup)+"<pre>"+_escape(json.dumps(p,indent=2,ensure_ascii=False))+"</pre></details>")
+    if report.get("audio_matches"):
+        out.append(_detail("Independent audio matches",report["audio_matches"]))
     out += ['<h2 id="integrity">Integrity inventory</h2>',
             _table(["File", "Variant", "Frames", "Duration", "Issues", "Notes"],
                    [(c["path"], c["variant"], c["frames"], _time(c["duration"]),
                      " / ".join(c["issues"]) or "No detected decode issues", " / ".join(c["notes"])) for c in clips])]
     for clip in clips:
+        if "events" in clip:
+            out.append(_detail("Audio and cadence · "+clip["path"],
+                               dict(audio=clip["audio"],events=clip["events"],
+                                    review=clip["review"],comparisons=clip["comparisons"]),
+                               'class="entry"'))
         if clip.get("dv") and clip["dv"].get("status") != "not_applicable":
             out.append(_detail(f'DV analysis · {clip["path"]}', clip["dv"]))
     out.append('<h2 id="provenance">Provenance and IDX</h2>')
@@ -229,6 +351,15 @@ def report_html(report):
         m = clip.get("manifest")
         if m:
             out.append(_detail(f'Manifest {m.get("status", "")} · {clip["path"]}', m))
-    out.extend([_detail("Source associations", report["provenance"]),
-                _detail("IDX inventory", report["sidecars"]), "</body></html>"])
+    for row in report["provenance"]:
+        name = row.get("derivative",row.get("source",""))
+        out.append(_detail(f'{row["status"]} · {name}',row,'class="entry"'))
+    out.append(_detail("IDX and auxiliary inventory", report["sidecars"]))
+    if "sony" in report:
+        out.append(_detail("Possible recording segments and shared indexes",report["sony"]))
+    if "inventory_changes" in report:
+        out.append(_detail("Changes from earlier inventory",report["inventory_changes"]))
+    if "summary" in report:
+        out.append("<script>"+_SCRIPT+"</script>")
+    out.append("</body></html>")
     return "".join(out)

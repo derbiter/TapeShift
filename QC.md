@@ -1,5 +1,14 @@
 # Visual review
 
+Start with the recording totals and Finder warnings. Search the evidence
+tables by filename or issue and select a column header to sort. Expanding
+a same-rate comparison shows one timeline per recording. Teal spans are
+matching runs. Gray spans are unverified. Orange marks estimated encoded
+DV event locations when counts agree. Very short events can be subpixel.
+Use the numeric frame and sample coordinates for precise review.
+The HTML contains its own styles, a fixed local script allowed by a content
+security hash, and embedded images. Evidence is readable without JavaScript.
+
 The verifier embeds up to six review examples in the local HTML report.
 Use `--previews N` (0 to 48) to adjust the limit. Zero skips thumbnail generation.
 

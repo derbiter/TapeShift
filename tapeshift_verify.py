@@ -688,10 +688,10 @@ def provenance(clips,idx,root,pairs,expected=()):
     sources=[c for c in clips if c.variant=="source"]
     derivative=[c for c in clips if c.variant!="source"]
     rows=[]
+    by_name = {str(s.path.relative_to(root)):s for s in sources}
     for d in derivative:
-        base,prefix,_,_=identity(d.path)
+        _,prefix,_,_=identity(d.path)
         name = str(d.path.relative_to(root))
-        by_name = {str(s.path.relative_to(root)):s for s in sources}
         evidence = [p for p in pairs if name in (p["a"],p["b"])
                     and (p["a"] in by_name or p["b"] in by_name)]
         matched = {p["b"] if p["a"] == name else p["a"] for p in evidence}
@@ -729,8 +729,7 @@ def provenance(clips,idx,root,pairs,expected=()):
             dict(source=next(n for n in (p["a"],p["b"]) if n!=row["derivative"]),
                  type=p["type"], exact_frames=p["exact_frames"], compared_frames=p["frames"],
                  audio=p["audio"]["status"], verified=p["verified"])
-            for p in pairs if row["derivative"] in (p["a"],p["b"]) and
-            any(n in row["candidates"] for n in (p["a"],p["b"]))]
+            for p in evidence if any(n in row["candidates"] for n in (p["a"],p["b"]))]
         rows.append(row)
     for s in sources:
         source_name = str(s.path.relative_to(root))
@@ -739,15 +738,27 @@ def provenance(clips,idx,root,pairs,expected=()):
         related = [d for d in derivative if str(d.path.relative_to(root)) in related_names]
         sidecars=[str(p.relative_to(root)) for p in idx if p.parent==s.path.parent and p.stem.casefold()==s.path.stem.casefold()]
         variants = {d.variant for d in related}
-        if any(d.variant != "proxy" and d.manifest.get("status") == "verified" and
-               d.manifest["record"]["settings"].get("deinterlace") in ("frame", "bob") for d in related):
-            variants.add("deinterlaced")
         rows.append(dict(source=str(s.path.relative_to(root)),sidecars=sidecars,
                          derivatives=[str(d.path.relative_to(root)) for d in related],
                          status="source inventory" if related else "no associated derivative found",
                          expected_variants=sorted(expected) or None,
                          missing_expected_variants=sorted(set(expected) - variants)))
     return rows
+
+
+def audio_offsets(a, b, cache, evidence, version):
+    from tapeshift_audio import annotate
+    if not any(t["mismatch_seconds_relative"] for t in evidence["audio"]["tracks"]):
+        return
+    key = (version,a.cache_key,b.cache_key,evidence["a_start"],evidence["b_start"])
+    reusable = a.cacheable and b.cacheable
+    cached = cache.get("sample_offsets", key) if reusable else None
+    if cached is not None:
+        evidence["audio"] = cached
+        return
+    annotate(a,b,evidence,ensure_pcm)
+    if reusable:
+        cache.put("sample_offsets", key, evidence["audio"])
 
 
 def cached_comparison(a, b, cache):
@@ -771,6 +782,21 @@ def inventory_all(roots):
             [s for _,skips in entries for s in skips])
 
 
+def scan_order(media, stamps):
+    """Spread same-size inputs across the queue to improve cross-name cache reuse.
+
+    Scheduling cannot establish identity. Every file is still SHA-256 checked.
+    Report order and keeper selection remain independent of completion order.
+    """
+    seen = Counter()
+    order = []
+    for i, path in enumerate(media):
+        size = stamps[path][0]
+        order.append((seen[size],i))
+        seen[size] += 1
+    return [i for _,i in sorted(order)]
+
+
 def audit(root, scratch, jobs=1, cache=None, previews=0, *, roots=None, roles=None,
           finder=False, expected=(), listing=None):
     roots = roots or [root]
@@ -783,7 +809,8 @@ def audit(root, scratch, jobs=1, cache=None, previews=0, *, roots=None, roles=No
     clips=[None]*len(media)
     start=monotonic()
     with ThreadPoolExecutor(max_workers=jobs) as pool:
-        pending = {pool.submit(scan,p,scratch,i,cache):i for i,p in enumerate(media)}
+        order = scan_order(media, stamps) if cache.db and jobs > 1 else range(len(media))
+        pending = {pool.submit(scan,media[i],scratch,i,cache):i for i in order}
         try:
             for completed,future in enumerate(as_completed(pending),1):
                 i = pending[future]
@@ -807,10 +834,19 @@ def audit(root, scratch, jobs=1, cache=None, previews=0, *, roots=None, roles=No
     pairs, audio_matches = [], []
     recommendations={name:"Retain: no verified redundant coverage" for name in lookup}
     print(f"Comparing {len(clips)} clips",file=sys.stderr,flush=True)
+    audio_version = digest(Path(__file__).with_name("tapeshift_audio.py"))
+    compared = 0
+    pair_total = len(clips)*(len(clips)-1)//2
+    comparison_start = monotonic()
     for i,a in enumerate(clips):
         if not a.clean:
             recommendations[str(a.path.relative_to(root))]="Retain: integrity review required"
         for j in range(i+1,len(clips)):
+            if compared and compared % 100 == 0:
+                eta = (monotonic()-comparison_start)*(pair_total-compared)/compared
+                print(f"Compared {compared}/{pair_total} pairs (ETA ~{eta:.0f}s)",
+                      file=sys.stderr,flush=True)
+            compared += 1
             b=clips[j]
             links = audio_links(a,b)
             if links:
@@ -818,6 +854,8 @@ def audit(root, scratch, jobs=1, cache=None, previews=0, *, roots=None, roles=No
                                           tracks=links))
             try:
                 evidence=cached_comparison(a,b,cache)
+                if evidence:
+                    audio_offsets(a,b,cache,evidence,audio_version)
             except OSError as e:
                 skipped.append(f"Comparison failed: {a.path} / {b.path}: {e}")
                 continue
@@ -835,7 +873,11 @@ def audit(root, scratch, jobs=1, cache=None, previews=0, *, roots=None, roles=No
     sidecars = []
     for p in auxiliary:
         try:
-            sidecars.append(dict(path=str(p.relative_to(root)),bytes=p.stat().st_size,sha256=digest(p)))
+            entry = dict(path=str(p.relative_to(root)),bytes=p.stat().st_size,sha256=digest(p))
+            if p.suffix.lower() == ".idx":
+                import tapeshift_review
+                entry["index"] = tapeshift_review.index_hints(p)
+            sidecars.append(entry)
         except OSError as e:
             sidecars.append(dict(path=str(p.relative_to(root)),error=str(e)))
             skipped.append(str(e))
@@ -845,7 +887,7 @@ def audit(root, scratch, jobs=1, cache=None, previews=0, *, roots=None, roles=No
             recommendations[str(c.path.relative_to(root))] = "Retain: provenance review required"
     result = dict(schema=3, root=str(root), scope=dict(roots=list(map(str, roots))),
                   skipped=skipped, clips=[c.summary(root) for c in clips], audio_matches=audio_matches,
-                  sidecars=sidecars, pairs=pairs, provenance=provenance(clips,idx,root,pairs,expected),
+                  sidecars=sidecars, pairs=pairs,
                   recommendations=recommendations, media_changed=False, cache=cache.stats)
     if previews:
         preview_key = fingerprint(digest(Path(__file__).with_name("tapeshift_qc.py")), previews,
@@ -871,6 +913,10 @@ def audit(root, scratch, jobs=1, cache=None, previews=0, *, roots=None, roles=No
     if previews and not skipped and saved is None and all(
             view.get("jpeg") for item in result["previews"] for view in item["views"]):
         cache.put("previews", preview_key, result["previews"])
+    import tapeshift_review
+    tapeshift_review.explain(result)
+    result["sony"] = tapeshift_review.sony(result)
+    result["provenance"] = provenance(clips,idx,root,pairs,expected)
     # Keepers cannot depend on another proposed removal. Choose a single
     # retained, clean, same-kind file; never propose dropping a source for MOV.
     order=sorted(range(len(clips)),key=lambda i:(-len(clips[i].frames),-clips[i].size,str(clips[i].path)))
@@ -893,16 +939,24 @@ def audit(root, scratch, jobs=1, cache=None, previews=0, *, roots=None, roles=No
                 if p["type"]!="byte-identical" and not all(t["full_"+side] for t in p["audio"]["tracks"]):
                     continue
                 keeper=other
-                candidates.append(dict(candidate=name,keeper=keeper,bytes=c.size,
+                reason = ("Same file hash. Tie broken by stable path order, no health preference."
+                          if p["type"]=="byte-identical" else
+                          "All decoded frames and PCM covered by one clean same-variant recording. "
+                          "Container metadata can still differ.")
+                candidates.append(dict(candidate=name,keeper=keeper,bytes=c.size,reason=reason,
                                        evidence=p["type"],action="Manual review only; preserve metadata, sidecars, independent backup and project references"))
-                recommendations[name]="Redundant coverage candidate; retain until reviewed"
+                recommendations[name]=f"Review only. Retain until reviewed against {keeper}. {reason}"
+                recommendations[keeper]="Retain as comparison copy. " + reason
                 break
         if keeper is None:
             retained.add(name)
     result.update(candidates=candidates, potential_logical_bytes=sum(c["bytes"] for c in candidates))
+    # Human review is intentionally downstream of all media decisions. Never
+    # put labels or tag outcomes into clip, pair or thumbnail checkpoints.
     if finder:
         import tapeshift_finder
         result["finder"] = tapeshift_finder.validate(result, root)
+    result["summary"] = tapeshift_review.summary(result)
     result["elapsed_seconds"] = monotonic()-start
     return result
 
@@ -916,6 +970,7 @@ def main(argv=None, pilot=False):
     parser.add_argument("--expect", action="append", default=[],
                         choices=("interlaced","deinterlaced","proxy"))
     parser.add_argument("--finder-tags", action="store_true")
+    parser.add_argument("--compare-report", type=Path, help="compare a trusted earlier report's inventory")
     parser.add_argument("--preflight", action="store_true", help="estimate coverage and storage only")
     parser.add_argument("--output", required=not pilot, type=Path, help="local audit folder outside archive")
     parser.add_argument("--jobs", type=int, default=min(2,os.cpu_count() or 1), help="parallel scans")
@@ -954,6 +1009,13 @@ def main(argv=None, pilot=False):
                 result = audit(root, Path(work), args.jobs, cache, args.previews, roots=roots,
                                roles=roles, finder=args.finder_tags, expected=args.expect, listing=listing)
             result["scope"].update(budget)
+            if args.compare_report:
+                import tapeshift_review
+                prior = json.loads(args.compare_report.read_text(encoding="utf-8"))
+                try:
+                    result["inventory_changes"] = tapeshift_review.changes(prior, result)
+                except (KeyError, TypeError, AttributeError) as exc:
+                    raise ValueError("Invalid prior inventory report") from exc
             dest = output
             if any((output / name).exists() or (output / name).is_symlink()
                    for name in ("report.json", "report.html")):

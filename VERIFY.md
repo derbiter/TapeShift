@@ -51,9 +51,10 @@ Use the same original archive and audit paths. Keep the hidden
 
 ## What it does
 
-* Recursively inventories AVI, DV, MOV, M4V, MP4 and IDX files, including SHA-256.
-  A matching IDX stem in the same source directory is associated; IDX contents
-  are not interpreted and sidecars are never recommended for removal.
+* Recursively inventories AVI, DV, MOV, M4V, MP4, IDX and DAT, including
+  SHA-256. Select several roots by passing multiple paths to `verify`.
+  [Pilot mode](PILOT.md) adds a storage estimate and optional output defaults.
+  [DV evidence](DV.md) explains Sony index hints. Keep all auxiliary files.
 * Separates source, interlaced, deinterlaced, proxy, and other derivative variants.
   In names such as `2025-01-01_123456_0123abcd_deinterlaced.mov`, the timestamp
   prefix and eight-character hexadecimal capture ID remain separate. A filename
@@ -62,24 +63,31 @@ Use the same original archive and audit paths. Keep the hidden
   warnings/errors, cadence/count/duration discrepancies, and repeated-frame
   counts. Builds inexpensive grayscale perceptual fingerprints at each frame;
   unique triples and independent hash bands propose candidate alignments.
-* Compares the best aligned window with frame-level exact hashes and perceptual
-  similarity. Reports full, contained and partial overlap, internal mismatches,
-  and start/end coordinates for both files. A 2x-rate comparison samples
-  alternate frames for discovery only. Comparisons are not restricted to
-  matching filenames or sizes.
+* Reports a primary alignment and up to 256 non-overlapping evidence
+  intervals in each same-rate pair. Exact runs take priority. Independent
+  decoded runs can reveal an insertion or drop. Uncovered intervals include
+  missed matches and uncertain frames. Alternate fields in 2× mode are only
+  sampled. Short or low-variation matches can be suppressed.
 * Decodes all audio streams without resampling into temporary 32-bit PCM.
   Compares aligned samples for each stream, reporting mismatching one-second
   ranges relative to the start of the overlap. Unknown timing or incompatible
   track layouts cannot corroborate a verified non-byte-identical match.
+  The separate audio index reports full PCM hashes and unique, non-silent
+  quarter-second window triples. For mismatches within a video alignment,
+  up to nine nonconstant PCM landmarks search within one second (at most
+  96,000 samples). Changing offsets can indicate drift or edits. Check the
+  reported sample positions and differing channels. Digital silence is a
+  clue, not proof of a dropout. These hints never promote a candidate.
 * Inspects [DV25 blocks](DV.md) for structural problems, embedded audio errors
   and video status markers. A concealed error can be invisible in the decoded
   image. The [visual report](QC.md) samples up to six discrepancies by default.
   Use `--previews N` to choose 0 through 48.
-* Compares source and output hashes against [transcode records](MANIFEST.md).
-  The two expected variants are interlaced and deinterlaced. Missing variants
-  are inventory hints. A normal TapeShift master/proxy export can intentionally
-  lack an interlaced MOV. Review duration differences, especially if a legacy
-  export ends near 19:45 and its associated original continues.
+* Checks [transcode records](MANIFEST.md) against scanned hashes. Legacy
+  files may have content overlaps or name-only hints. Neither proves lineage.
+  A source outside the scope stays unresolved. No variants are assumed.
+  Repeat `--expect interlaced`, `--expect deinterlaced` or `--expect proxy`
+  to list variants absent from identified associations. Treat apparent
+  truncation, including exports near the legacy 19:45 cap, as a review item.
 
 ## Review and keeper rules
 
@@ -99,7 +107,13 @@ Approximate or partial overlaps, frame/audio differences, decode errors, and
 unresolved cases are not redundant-coverage candidates. If two captures have
 complementary good segments, retain both and inspect those ranges separately.
 
-In the HTML:
+Decoded-only candidates are limited to supported integer PCM in non-DV
+streams. Retain DV unless the entire file matches another copy. Byte matches
+still require integrity review. A longer capture with damage cannot serve as
+a clean keeper. Check each recovery hint before interpreting a counterpart.
+
+### Reading the HTML report
+
 - Candidate sizes are logical file bytes, not guaranteed reclaimable disk space.
 - Frame positions are zero-based and ranges end-exclusive.
 - Mismatch ranges are relative to the overlap start; add the respective file's
@@ -107,7 +121,7 @@ In the HTML:
 - Exact video comparison is of decoded pixels, not encoded DV packets.
 - A verified manifest confirms recorded file hashes. These records are unsigned.
   Invalid, conflicting or unresolved records block verified coverage for the
-  affected pair. Missing records allow legacy filename and duration hints only.
+  affected pair. Missing records allow content and filename hints.
   Inferred channel layouts restrict recommendations to byte-identical files.
 
 Before any cleanup, verify the retained file and an independent backup, check
@@ -121,12 +135,13 @@ certified preservation or forensic tool. Codec error concealment may bake in
 damaged pixels without decoder warnings. Repeated frames can also be natural.
 Image differences are not automatically attributable to corruption. Compare
 the flagged intervals visually and listen for dropouts before making any
-decision. No match is not proof that material is unique. There is no audio-only
-search, elastic time alignment, arbitrary frame-rate conversion, or multi-file
-coverage optimization. A single best offset per pair is reported; inserted or
-dropped frames, noisy captures, resampling, repeated/static scenes, and short
-overlaps can prevent correct alignment. The 2x-rate mode does not examine
-every field. Audio timing checks do not diagnose every discontinuity.
+decision. A failed search cannot establish uniqueness. There is no arbitrary time warping,
+resampled audio matching, arbitrary frame-rate conversion or multi-file
+coverage optimization. The search samples large indexes and bounds offsets.
+Short or repeated sequences and low-contrast scenes may produce unreliable
+alignments. Compressed or floating-point audio can lose information in the
+integer comparison representation. Audio matches do not establish video
+identity. Full PCM hash equality can include silence.
 
 On a cache miss the scanner decodes video and audio together. Encoded DV
 analysis adds a sequential read. New previews require another decode through
@@ -135,6 +150,11 @@ two). Fingerprints stay in memory and temporary PCM uses local scratch until
 comparisons finish. Stereo 48 kHz 32-bit PCM needs roughly 1.38 GB per hour.
 Scratch is removed on normal exit. Comparisons and cache rows can grow
 quadratically with file count. Start with a small representative tape folder.
+
+Report schema 3 adds scope, per-clip events, audio matches, multiple regions,
+Sony hints and optional Finder results. Cached path-independent comparisons
+are rechecked against new manifest and role evidence. Each scan rehashes
+all selected bytes. Rebuilding a report is independent of writing provenance.
 
 ## Tests and field validation
 

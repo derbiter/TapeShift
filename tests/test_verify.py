@@ -10,10 +10,10 @@ import tapeshift_verify as v
 
 class UnitTests(unittest.TestCase):
     def test_identity(self):
-        path=Path("2025-05-31_182253_1d9d37e4_deinterlaced.mov")
-        self.assertEqual(v.identity(path),("2025-05-31_182253_1d9d37e4",
-                         "2025-05-31_182253","1d9d37e4","deinterlaced"))
-        self.assertEqual(v.identity(Path("2025-05-31_182253.avi"))[-1],"source")
+        path=Path("2001-02-03_040506_abcdef01_deinterlaced.mov")
+        self.assertEqual(v.identity(path),("2001-02-03_040506_abcdef01",
+                         "2001-02-03_040506","abcdef01","deinterlaced"))
+        self.assertEqual(v.identity(Path("2001-02-03_040506.avi"))[-1],"source")
         self.assertEqual(v.identity(Path("PROXIES/a.mov"))[-1],"proxy")
 
     def test_ranges(self):
@@ -37,16 +37,16 @@ class MediaTests(unittest.TestCase):
     def test_real_decodes(self):
         with tempfile.TemporaryDirectory() as tmp:
             base=Path(tmp); root=base/"media"; root.mkdir(); report_dir=base/"report"
-            original=root/"2025-05-31_182253_12345678_interlaced.mov"
-            contained=root/"2025-05-31_182253_87654321_interlaced.mov"
+            original=root/"2001-02-03_040506_12345678_interlaced.mov"
+            contained=root/"2001-02-03_040506_87654321_interlaced.mov"
             duplicate=root/"copy_interlaced.mov"
             partial=root/"partial_interlaced.mov"
-            source=root/"2025-06-01_210450.avi"
-            derivative=root/"2025-06-01_210450_deinterlaced.mov"
+            source=root/"2001-02-04_040506.avi"
+            derivative=root/"2001-02-04_040506_deinterlaced.mov"
             broken=root/"corrupt.mov"
             changed=root/"changed_interlaced.mov"
             changed_audio=root/"changed_audio_interlaced.mov"
-            bob=root/"2025-06-01_210450_bob_deinterlaced.mov"
+            bob=root/"2001-02-04_040506_bob_deinterlaced.mov"
             def ff(*args):
                 subprocess.run(["ffmpeg","-nostdin","-v","error",*map(str,args)],
                                check=True,capture_output=True)
