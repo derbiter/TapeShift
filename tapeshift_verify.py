@@ -747,8 +747,8 @@ def provenance(clips,idx,root,pairs,expected=()):
 
 
 def audio_offsets(a, b, cache, evidence, version):
-    from tapeshift_audio import annotate
-    if not any(t["mismatch_seconds_relative"] for t in evidence["audio"]["tracks"]):
+    from tapeshift_audio import annotate, needs_review
+    if not any(needs_review(x,y,t) for x,y,t in zip(a.audio,b.audio,evidence["audio"]["tracks"])):
         return
     key = (version,a.cache_key,b.cache_key,evidence["a_start"],evidence["b_start"])
     reusable = a.cacheable and b.cacheable

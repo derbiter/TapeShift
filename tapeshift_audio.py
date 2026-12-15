@@ -33,12 +33,52 @@ def sample_offsets(x, y, track):
     return results
 
 
+def needs_review(x, y, track):
+    # At fractional video rates the recorder can supply a few additional
+    # samples. Do not round them away, even if the whole video span matches.
+    if track["mismatch_seconds_relative"]:
+        return True
+    if x["sha256"] == y["sha256"]:
+        return False
+    tail = min(t["samples"]-track[k+"_start_sample"] for t,k in ((x,"a"),(y,"b")))
+    return 0 < tail-track["samples"] <= x["rate"]//10
+
+
+def check_interval(x, y, track, delta):
+    """Verify an alternative sample alignment without changing the original test."""
+    sa = track["a_start_sample"]+max(0,-delta)
+    sb = track["b_start_sample"]+max(0,delta)
+    length = min(x["samples"]-sa, y["samples"]-sb, track["samples"]+x["rate"]//10)
+    if length <= 0:
+        return None
+    width = x["channels"]*4
+    with x["pcm"].open("rb") as a, y["pcm"].open("rb") as b:
+        a.seek(sa*width)
+        b.seek(sb*width)
+        for start in range(0,length,65536):
+            size = min(65536,length-start)*width
+            left,right = a.read(size),b.read(size)
+            if len(left)!=size or len(right)!=size:
+                raise OSError("Short PCM verification read")
+            if left != right:
+                return None
+    return dict(a_samples=[sa,sa+length], b_samples=[sb,sb+length], delta_from_video=delta,
+                full_a=sa==0 and length==x["samples"], full_b=sb==0 and length==y["samples"])
+
+
 def annotate(a,b,evidence,ensure_pcm):
     for x,y,t in zip(a.audio,b.audio,evidence["audio"]["tracks"]):
-        if not t["mismatch_seconds_relative"]:
+        if not needs_review(x,y,t):
             continue
         ensure_pcm(a,x)
         ensure_pcm(b,y)
-        hits = sample_offsets(x,y,t)
-        t["landmarks"] = hits
-        t["variable_offset_suspected"] = len({h["offset_samples"] for h in hits}) > 1
+        delta = 0
+        if t["mismatch_seconds_relative"]:
+            hits = sample_offsets(x,y,t)
+            t["landmarks"] = hits
+            offsets = {h["delta_from_video"] for h in hits}
+            t["variable_offset_suspected"] = len(offsets)>1
+            if len(hits)<2 or len(offsets)!=1 or 0 in offsets:
+                continue
+            delta = offsets.pop()
+        t["additional_exact_interval"] = check_interval(x,y,t,delta)

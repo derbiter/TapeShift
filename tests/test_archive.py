@@ -95,6 +95,28 @@ class EvidenceTests(unittest.TestCase):
             hits = sample_offsets(dict(pcm=a,channels=1,rate=8000),dict(pcm=b),track)
             self.assertEqual({h["offset_samples"] for h in hits},{3,8})
 
+    def test_adjusted_samples_do_not_promote_verification(self):
+        from tapeshift_audio import annotate
+        from hashlib import sha256
+        with tempfile.TemporaryDirectory() as folder:
+            raw = b"".join(i.to_bytes(4,"little") for i in range(12000))
+            def audio(name, data):
+                path = Path(folder,name)
+                path.write_bytes(data)
+                return dict(pcm=path,channels=1,rate=8000,sha256=sha256(data).hexdigest(),
+                            samples=len(data)//4)
+
+            a = SimpleNamespace(audio=[audio("left",raw)])
+            for shift in (0,3):
+                b = SimpleNamespace(audio=[audio("right",bytes(shift*4)+raw+bytes(12))])
+                track = dict(samples=11996,a_start_sample=0,b_start_sample=0,
+                             mismatch_seconds_relative=[[0,1]] if shift else [])
+                pair = dict(verified=False,audio=dict(tracks=[track]))
+                annotate(a,b,pair,lambda *args:None)
+                self.assertEqual(track["additional_exact_interval"]["b_samples"],[shift,12000+shift])
+                self.assertTrue(track["additional_exact_interval"]["full_a"])
+                self.assertFalse(pair["verified"])
+
     def test_drop_frame_clock(self):
         block=bytearray(12000)
         block[110:115]=bytes.fromhex("13 69 59 00 00")

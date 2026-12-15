@@ -77,7 +77,11 @@ Use the same original archive and audit paths. Keep the hidden
   up to nine nonconstant PCM landmarks search within one second (at most
   96,000 samples). Changing offsets can indicate drift or edits. Check the
   reported sample positions and differing channels. Digital silence is a
-  clue, not proof of a dropout. These hints never promote a candidate.
+  clue, not proof of a dropout. If several landmarks agree on a shift, a
+  separate byte comparison checks the adjusted interval. Small PCM tails
+  (up to 100 ms) beyond a nominal frame boundary get a similar check.
+  `additional_exact_interval` records sample coordinates only on success.
+  The original video-aligned result stands. Neither check promotes a candidate.
 * Inspects [DV25 blocks](DV.md) for structural problems, embedded audio errors
   and video status markers. A concealed error can be invisible in the decoded
   image. The [visual report](QC.md) samples up to six discrepancies by default.
