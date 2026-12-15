@@ -81,7 +81,9 @@ Use the same original archive and audit paths. Keep the hidden
   separate byte comparison checks the adjusted interval. Small PCM tails
   (up to 100 ms) beyond a nominal frame boundary get a similar check.
   `additional_exact_interval` records sample coordinates only on success.
-  The original video-aligned result stands. Neither check promotes a candidate.
+  For matching whole-track hashes and a shifted video window, the offset
+  review can cite the full hash without extracting PCM again. The original
+  video-aligned result stands. None of these checks promote a candidate.
 * Inspects [DV25 blocks](DV.md) for structural problems, embedded audio errors
   and video status markers. A concealed error can be invisible in the decoded
   image. The [visual report](QC.md) samples up to six discrepancies by default.

@@ -70,6 +70,14 @@ def annotate(a,b,evidence,ensure_pcm):
     for x,y,t in zip(a.audio,b.audio,evidence["audio"]["tracks"]):
         if not needs_review(x,y,t):
             continue
+        # A bob phase can shift the video-derived sample window even when
+        # the entire PCM track agrees. Reuse the full hash without claiming
+        # that the original sample window matched or upgrading verification.
+        if (x.get("sha256") and x["sha256"]==y.get("sha256")
+                and x["samples"]==y["samples"]):
+            t["whole_track_match"] = dict(samples=x["samples"],basis="decoded PCM SHA-256",
+                                          delta_from_video=t["a_start_sample"]-t["b_start_sample"])
+            continue
         ensure_pcm(a,x)
         ensure_pcm(b,y)
         delta = 0

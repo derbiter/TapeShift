@@ -112,6 +112,16 @@ class EvidenceTests(unittest.TestCase):
             hits = sample_offsets(dict(pcm=a,channels=1,rate=8000),dict(pcm=b),track)
             self.assertEqual({h["offset_samples"] for h in hits},{3,8})
 
+    def test_identical_audio_with_bob_phase_does_not_need_scratch(self):
+        from tapeshift_audio import annotate
+        clip = SimpleNamespace(audio=[dict(samples=48000,sha256="same")])
+        track = dict(a_start_sample=800,b_start_sample=0,mismatch_seconds_relative=[[0,1]])
+        pair = dict(verified=False,audio=dict(tracks=[track]))
+        annotate(clip,clip,pair,lambda *args:self.fail("Unnecessary PCM extraction"))
+        self.assertEqual(track["whole_track_match"]["delta_from_video"],800)
+        self.assertFalse(pair["verified"])
+        self.assertTrue(track["mismatch_seconds_relative"])
+
     def test_adjusted_samples_do_not_promote_verification(self):
         from tapeshift_audio import annotate
         from hashlib import sha256
