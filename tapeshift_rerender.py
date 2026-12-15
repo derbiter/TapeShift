@@ -14,6 +14,7 @@ import sys
 import unicodedata
 
 from tapeshift_paths import absolute_report
+from tapeshift_groups import eligible
 from tapeshift_guide import brief
 from tapeshift_pilot import default_output
 import tapeshift_qc as qc
@@ -119,7 +120,7 @@ def _legacy_selections(report, clips):
     # Older reports used the start of each mismatch, including cross-format
     # pixel changes which the current selection algorithm may omit.
     for number, pair in enumerate(report["pairs"]):
-        if pair.get("type") == "multiple matching regions":
+        if not eligible(pair,clips) or pair.get("type") == "multiple matching regions":
             continue
         visual = pair.get("perceptual_mismatch_frames")
         ranges = visual or pair.get("mismatch_frames", [])
@@ -214,7 +215,7 @@ def _read(path):
 
 def _render(path):
     data = _read(path)
-    return data, qc.report_html(data, saved=True)
+    return data, qc.report_html(data, saved=True, report_path=path)
 
 
 def _destination(path, requested, report):
@@ -266,23 +267,28 @@ def main(argv=None):
         output = _destination(path, args.output, report)
         if output.exists():
             raise ValueError("Choose a new HTML file. Existing reviews stay intact.")
-        if args.choose:
+        if args.choose and args.previews:
             from tapeshift_pilot import folder
             args.media_root.extend(folder() for _ in range(args.choose))
-        motion = {}
-        if args.media_root and args.previews:
+        if not args.previews:
+            motion = av.notices(report,"Previews were disabled with --previews 0.")
+        elif args.media_root:
             from tapeshift_pilot import outside, select_roots
             roots = select_roots(args.media_root)
             outside(roots, output)
             outside(roots, output.parent/av.FOLDER)
             motion = av.prepare(report,roots,output.parent,args)
-        elif args.previews and not args.no_cache:
-            motion = av.restore(report,output.parent,args.av_max_mib,args.previews)
+        elif args.no_cache:
+            motion = av.notices(report,"Saved playback was disabled with --no-cache.")
+        else:
+            motion = av.notices(report,"No matching playback was saved for this comparison. "
+                               "Reconnect the archive and create previews with --av-previews and --media-root.")
+            motion.update(av.restore(report,output.parent,args.av_max_mib,args.previews))
         count = sum(len(entry["samples"]) for entry in motion.values())
         if not args.previews:
             report["previews"] = []
         if motion or not args.previews:
-            page = qc.report_html(report,saved=True,motion=motion)
+            page = qc.report_html(report,saved=True,motion=motion,report_path=path)
         print(f"{count} local playback excerpts.",file=sys.stderr)
         with os.fdopen(os.open(output, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w", encoding="utf-8") as f:
             f.write(page)

@@ -62,11 +62,16 @@ def read(path):
 
 
 def validate(report, root):
+    return assess(report, {c["path"]:read(root/c["path"]) for c in report["clips"]})
+
+
+def assess(report, tags):
+    """Review current or saved colors without opening any files."""
+    from tapeshift_groups import comparable
     rows, counts = [], Counter()
     candidates = {r["candidate"]:r["keeper"] for r in report["candidates"]}
     kept = set(candidates.values())
     media = {c["path"]:c for c in report["clips"]}
-    tags = {name:read(root/name) for name in media}
     for name, tag in tags.items():
         color = tag["status"]
         issues = media[name]["issues"]
@@ -78,7 +83,7 @@ def validate(report, root):
                 if name not in (pair["a"], pair["b"]) or not pair["frames"]:
                     continue
                 other = pair["b"] if name == pair["a"] else pair["a"]
-                if media[other]["variant"] == media[name]["variant"]:
+                if comparable(media[other],media[name]):
                     peers.append(dict(path=other, pair=i, color=tags[other]["status"],
                                       issues=media[other]["issues"]))
         if color == "red":

@@ -23,8 +23,11 @@ from test_rerender import fixture
 
 def example(root, length=100, changes=((98,100),)):
     report = fixture(root,4)
-    for c in report["clips"]:
-        c.update(variant="deinterlaced",frames=length,duration=length/25)
+    for side,c in zip("ab",report["clips"]):
+        name = str(root/f"take {side}.mov")
+        report["recommendations"][name] = report["recommendations"].pop(c["path"])
+        report["pairs"][0][side] = name
+        c.update(path=name,variant="deinterlaced",frames=length,duration=length/25)
     report["pairs"][0].update(a_start=0,b_start=0,frames=length,exact_frames=length-2,
                               mismatch_frames=changes,audio={"status":"exact PCM"})
     return report
@@ -131,6 +134,40 @@ class WindowTests(unittest.TestCase):
         r["clips"][0]["events"] = {"cadence_break_frames":[22]}
         self.assertFalse(windows(r))
 
+    def test_audio_end_only_and_one_sample_rounding(self):
+        r = example(Path("/example"),300,[])
+        for c in r["clips"]:
+            c["audio"] = [dict(rate=48000)]
+        track = dict(exact=False,samples=300*1920-1600,mismatch_seconds_relative=[])
+        r["pairs"][0].update(exact_frames=300,audio=dict(status="PCM mismatch or incomplete",tracks=[track]))
+        w, = windows(r)
+        self.assertEqual((w.kind,w.starts,w.marks),("Sound tail",(200,200),((99,100),)))
+        track["samples"] = 300*1920-1
+        self.assertTrue(all(w.kind != "Sound tail" for w in windows(r)))
+
+    def test_context_only_for_verified_picture_coverage(self):
+        r = example(Path("/example"),300,[])
+        r["clips"][1]["frames"] += 60
+        r["pairs"][0].update(b_start=60,exact_frames=300,verified=True)
+        item = dict(pair=0,kind="copy",files=r["clips"])
+        clips = {c["path"]:c for c in r["clips"]}
+        excerpts = plan(item,r,clips)
+        self.assertEqual([s.starts for s in excerpts],[(0,60),(200,260)])
+        self.assertTrue(all(s.kind=="Shared footage" and s.total==0 and not s.marks for s in excerpts))
+        r["pairs"][0].update(type="byte-identical")
+        self.assertFalse(plan(item,r,clips))
+
+    def test_cross_variant_or_codec_is_never_rendered(self):
+        r = example(Path("/example"))
+        item = dict(pair=0,kind="compare",files=r["clips"])
+        clips = {c["path"]:c for c in r["clips"]}
+        for variant in ("interlaced","source"):
+            r["clips"][1]["variant"] = variant
+            self.assertFalse(plan(item,r,clips))
+        r["clips"][1].update(variant="deinterlaced",streams=[dict(codec_type="video",codec_name="prores")])
+        r["clips"][0].update(streams=[dict(codec_type="video",codec_name="h264")])
+        self.assertFalse(plan(item,r,clips))
+
 
 class MediaTests(unittest.TestCase):
     def setUp(self):
@@ -214,6 +251,48 @@ class MediaTests(unittest.TestCase):
             self.build()
         self.assertFalse(list(self.audit.glob("motion-*")))
         self.assertEqual(motion.restore(self.r,self.audit),{})
+
+    def test_reordered_queue_reopens_matching_pairs_only_and_shares_limit(self):
+        self.populate()
+        third = dict(self.r["clips"][1],path=str(self.media/"third.mov"))
+        Path(third["path"]).write_bytes(b"placeholder")
+        self.r["clips"].append(third)
+        self.r["pairs"].append(dict(self.r["pairs"][0],b=third["path"]))
+        cards = [dict(pair=i,files=[self.r["clips"][0],self.r["clips"][i+1]]) for i in range(2)]
+        folder = motion._private(self.audit/motion.FOLDER)
+        def entry(n):
+            data = bytes([n])
+            name = hashlib.sha256(data).hexdigest()+".mp4"
+            (folder/name).write_bytes(data)
+            return dict(samples=[dict(picture=name,tracks=[],stills=[],cue=n)]*2)
+        first,second = entry(1),entry(2)
+        with patch.object(motion,"questions",return_value=cards):
+            motion._receipt(folder,motion._identity(self.r),{0:first})
+            self.assertEqual(motion.restore(self.r,self.audit)[0]["samples"][0]["cue"],1)
+            cards.reverse()
+            self.assertEqual(motion.restore(self.r,self.audit),{})
+            keys = motion._keys(self.r,cards)
+            motion._receipt(folder,keys[0],second)
+            motion._receipt(folder,keys[1],first)
+            cards.reverse()
+            restored = motion.restore(self.r,self.audit,limit=2)
+            self.assertEqual([[s["cue"] for s in restored[i]["samples"]] for i in (0,1)],[[1],[2]])
+            self.assertIn("limit",restored[0]["notice"])
+            cards[0]["files"].reverse()
+            self.assertEqual(list(motion.restore(self.r,self.audit)),[1])
+            self.r["clips"][0]["sha256"] = "a"*64
+            self.assertFalse(motion.restore(self.r,self.audit))
+
+    def test_explicit_item_failure_and_disabled_preview_reasons(self):
+        self.populate()
+        with patch.object(motion,"_recording",side_effect=AssertionError):
+            entry = motion.build(self.r,[self.media],self.audit,3,items=[2])[0]
+            self.assertIn("--item 1",entry["notice"])
+            self.assertIn("disabled",motion.prepare(self.r,[],self.audit,unittest.mock.Mock(previews=0))[0]["notice"])
+        with patch.object(motion,"movie",side_effect=subprocess.TimeoutExpired("ffmpeg",1)):
+            self.assertIn("ran out of time",self.build()["notice"])
+        self.paths[1].unlink()
+        self.assertIn("Reconnect",self.build()["notice"])
 
     def test_size_limit_and_no_cache(self):
         self.populate()

@@ -10,7 +10,7 @@ import tapeshift_qc as qc
 
 
 def fixture():
-    files = ["take & a.avi", "take <b>.mov"]
+    files = ["take & a.avi", "take <b>.avi"]
     clips = [dict(path=name, frames=12, rate="25", variant="source",
                   issues=[], notes=[], duration=0.48) for name in files]
     pair = dict(a=files[0], b=files[1], a_start=1, b_start=0, frames=11, exact_frames=9,
@@ -55,7 +55,7 @@ class ReviewTests(unittest.TestCase):
         self.assertEqual(len(report["previews"]), 1)
         self.assertEqual([v["frame"] for v in report["previews"][0]["views"]], [5, 2])
         rendered = qc.report_html(report)
-        self.assertIn("take &lt;b&gt;.mov", rendered)
+        self.assertIn("take &lt;b&gt;.avi", rendered)
         self.assertIn("00:00:00.100", rendered)
         self.assertIn("Preview unavailable", rendered)
         self.assertNotIn("<script", rendered)
@@ -77,7 +77,7 @@ class ReviewTests(unittest.TestCase):
     @unittest.skipUnless(shutil.which("ffmpeg"), "FFmpeg required")
     def test_exact_offsets_and_batching(self):
         report = fixture()
-        report["clips"][1]["path"] = report["pairs"][0]["b"] = "take b.mov"
+        report["clips"][1]["path"] = report["pairs"][0]["b"] = "take b.avi"
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             for clip in report["clips"]:

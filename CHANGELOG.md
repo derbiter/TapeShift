@@ -7,7 +7,9 @@
 - Migration from v1.3.1 retains the Bash launcher and requires Python 3.10+. Keep the modules and review assets together. Existing reports and provenance sidecars stay in place.
 - Multi-root pilots with storage preflight, optional Finder validation and prior inventory comparisons.
 - Multiple decoded matching regions, PCM landmarks, DV timecode checks and experimental Sony index hints.
-- Guided offline review with saved decisions, sampled frame comparisons and optional change highlighting.
+- Separate duplicate review for original captures and each type of export. Original copies never count toward potential savings. Source-to-export links stay in provenance checks.
+- Guided offline review with explicit decision buttons, saved choices and magnified frame differences. New reviews require fresh decisions when the questions change.
+- Up to 24 playback excerpts by default with `--av-previews`. The report explains when playback is unavailable or unnecessary.
 - `review --open` rebuilds a page from schema 3 or 4 evidence without rescanning. New schema 4 reports use absolute paths.
 - Searchable evidence, timelines and scope-aware derivative expectations.
 - Optional hardware-only VideoToolbox ProRes, guarded automatic fallback, explicit 10-bit conversion and validated color tags.

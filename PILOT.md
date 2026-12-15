@@ -32,10 +32,11 @@ and all-track PCM matches are listed separately. Old paths are never opened.
 An audio match can include silence and does not establish video identity.
 Changing the extension selection also changes the scope.
 
-Use positional folders for mixed trees
-or `--choose` for a single native macOS folder picker. Nested explicit roles
-override a broader selection. A role describes an input's purpose. It does
-not establish a relationship. Only the selected directories are traversed,
+Use positional folders for mixed trees or `--choose` for a macOS folder
+picker. TapeShift treats AVI and DV files as originals by default. Use
+`--source` for folders of originals in other formats and `--derivative` only
+for export folders. Explicit roles override automatic detection. A nested
+role overrides a broader selection. Only the selected directories are traversed,
 even if the displayed common path is much broader. Roots cannot be symlinks.
 Nested links and irregular media files are skipped. Missing or inaccessible
 roots stop preflight. A changed or skipped inventory suppresses candidates.
@@ -67,8 +68,11 @@ indicates an incomplete scan.
 Review writes a new `review-*.html` beside the selected JSON unless you
 request a new HTML filename in an existing directory outside the archive.
 On macOS, `--open` launches the page. Otherwise open the printed path.
-The page reflects the original scan. Use `--resume` on the pilot command
-with storage connected to check current files and Finder tags again.
+The page uses the original scan evidence with the current review rules.
+An older page can have different item numbers and choices. Keep that page
+and your earlier decisions. Reopen the latest review and confirm both
+paths before using `--item N`. Use `--resume` on the pilot command with
+storage connected to check current files and Finder tags again.
 
 ## Add playback to a saved pilot
 
@@ -80,12 +84,14 @@ roots can supply media. Use direct paths without symlinks.
 ```bash
 ./tapeshift.sh review "$audit/report.json" --av-previews \
   --media-root "/Volumes/Capture/Card A" --media-root "/Volumes/Exports/Batch 1" \
-  --previews 6 --av-max-mib 96 --open
+  --open
 ```
 
 For the default pilot on macOS, `./tapeshift.sh review --av-previews --choose --open`
-prompts for a folder. Repeat `--choose` for another. To concentrate on
-one suggestion, use its number in the review menu.
+prompts for a folder. Repeat `--choose` for another. Playback defaults to
+24 excerpts within 96 MiB per page. Use `--previews` and `--av-max-mib` to
+change these limits. To focus on one suggestion, use its number in the
+current review for the same JSON. Authorize both paths in that pair.
 
 ```bash
 ./tapeshift.sh review "$audit/report.json" --av-previews \
@@ -98,6 +104,10 @@ A changed file, ambiguous path, broken link or absent volume may prevent
 playback. An enrichment with no usable excerpts returns status 1 and
 still prints the new evidence page if the inputs and output are valid.
 Check individual warnings even when some excerpts succeed.
+If an older review had a different queue, run the playback command above
+once with the drive connected. TapeShift can reuse compatible excerpts
+after checking the recordings. Future offline reviews match each movie to
+its saved scan, pair and A/B order, even if the item number changes.
 
 For new scans, append `--av-previews` to the pilot command without
 `--preflight`. The JSON is saved before optional playback rendering.
@@ -141,9 +151,9 @@ unresolved. SMB and external filesystems can omit attributes. An untagged
 result only describes the attributes visible on this mount.
 
 Review red recordings without full verified coverage first, then yellow
-recordings with errors. A path-order tie between identical copies says
-nothing about health. The tag comparison can disagree about which copy is
-retained even when both contain exactly the same bytes. Tags never enter
+recordings with errors. Even red-tagged originals are protected. Among
+identical exports, path order can break a tie. This says nothing about
+health. The selected copy may differ from your tagged choice. Tags never enter
 fingerprints, pair scoring or keeper selection. A resume reads them again.
 
 Exit 0 means a report was produced without skipped paths. Inspect individual

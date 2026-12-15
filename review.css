@@ -60,9 +60,8 @@ figcaption strong{background:#e7edee;padding:2px 5px;border-radius:4px}
 .decision{margin-top:10px}
 .votes{justify-content:center;margin:16px 0 0}
 .votes button{padding:11px 18px;display:inline-flex;align-items:center;justify-content:center;gap:8px;font-size:16px;min-height:46px}
-.votes #agree{background:var(--teal);color:white;border-color:var(--teal)}
-.votes #agree:hover{background:#005447}
-#disagree svg{transform:rotate(180deg)}
+.votes #primary{background:var(--teal);color:white;border-color:var(--teal)}
+.votes #primary:hover{background:#005447}
 .votes [aria-pressed=true]{outline:3px solid #5d9ad9;outline-offset:2px}
 #hint,.safety{text-align:center;margin:9px 0}
 .pager,.savebar{justify-content:center;margin:14px auto}
@@ -95,7 +94,7 @@ figcaption strong{background:#e7edee;padding:2px 5px;border-radius:4px}
   .work{font-size:13px}
   .votes{gap:7px}
   .votes button{font-size:14px;padding:9px 10px;gap:4px;flex:auto}
-  .votes #agree{flex:1 1 100%}
+  .votes #primary{flex:1 1 100%}
   .pager select{order:-1;width:100%}
   .savebar{text-align:center}
   .location{font-size:12px}
@@ -108,7 +107,7 @@ figcaption strong{background:#e7edee;padding:2px 5px;border-radius:4px}
 #checklist button{text-align:left;color:inherit}
 @supports not (aspect-ratio:1){
   .brand>span,.tools>*,.pager>*,.votes>*,.savebar>*,.file .tag{margin:3px 5px}
-  .tape,.votes svg{margin-right:8px}
+  .tape{margin-right:8px}
 }
 @media(min-width:681px) and (max-height:850px){
   .brand{padding:10px 0}
@@ -146,7 +145,7 @@ body{max-width:1060px;background:#eff4f3}
 .segments [aria-pressed=true]{color:var(--teal);background:white;border-color:#bed4d1;box-shadow:0 1px 3px #132f3a10}
 .motion-screen{position:relative;display:flex;justify-content:center;background:#07191e}
 #vid{display:block;width:100%;max-width:110vh;aspect-ratio:8/3;object-fit:contain}
-#viewplay{position:absolute;inset:0;width:100%;background:transparent;border:0}
+#viewplay{position:absolute;top:0;left:0;width:100%;height:100%;background:transparent;border:0}
 #viewplay:focus-visible{outline-offset:-4px}
 .motion-screen:after{content:"";position:absolute;left:calc(50% - 1px);height:100%;width:2px;background:#08181f;pointer-events:none}
 .motion-screen span{position:absolute;top:12px;background:#0a202ce6;color:white;border-radius:6px;font-size:13px;font-weight:600;padding:4px 9px;pointer-events:none}
@@ -168,7 +167,7 @@ body{max-width:1060px;background:#eff4f3}
 .buttons label{cursor:pointer;font-weight:600}
 #loop{accent-color:#5fd4b8;width:16px;height:16px;margin:0 0 0 5px}
 .track{position:relative;display:flex;align-items:center;padding:10px 0 16px}
-#time{position:absolute;inset:0;width:100%;height:100%;cursor:pointer;opacity:0;margin:0}
+#time{position:absolute;top:0;left:0;width:100%;height:100%;cursor:pointer;opacity:0;margin:0}
 .track:focus-within #rail{outline:2px solid #80cfff;outline-offset:4px}
 #rail{width:100%;position:relative;height:9px;border-radius:4px;background:#3b5961}
 #played,#ranges span,#cursor{position:absolute;top:0;bottom:0;left:0;border-radius:3px}
@@ -183,7 +182,6 @@ body{max-width:1060px;background:#eff4f3}
 #playError{color:#932b20}
 .votes{justify-content:flex-end;gap:8px}
 .votes button{min-height:39px;font-size:14px;padding:8px 14px}
-#disagree svg{display:none}
 #advice{margin-right:auto;font-size:16px}
 #hint{text-align:left}
 .help p{margin:0 16px 14px;color:var(--muted)}
@@ -196,8 +194,6 @@ body{max-width:1060px;background:#eff4f3}
 .help td{overflow-wrap:anywhere;max-width:330px}
 #trackInfo:empty{display:none}
 #trackInfo{white-space:pre-wrap}
-.bounds{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:10px}
-.bounds p{padding:12px;border:1px dashed #9cb2b2;border-radius:7px;margin:0;color:var(--muted)}
 .strip .damage{min-width:1px}
 #rail.wave{height:78px}
 #listen[hidden]{display:none}
@@ -210,8 +206,10 @@ body{max-width:1060px;background:#eff4f3}
   #sideA{left:6px}
   #sideB{left:calc(50% + 6px)}
   #clock{font-size:11px;white-space:normal}
-  .votes #agree{flex:1}
   .votes button{font-size:13px;padding:6px 10px}
   #advice{flex-basis:100%}
   #play{min-width:70px}
 }
+.retry code,.exports code{display:block;white-space:pre-wrap;overflow-wrap:anywhere}
+.exports li+li{margin-top:.7em}
+#jump{max-width:min(100%,430px)}

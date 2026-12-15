@@ -3,6 +3,8 @@ from dataclasses import dataclass
 from fractions import Fraction
 from math import ceil, floor
 
+from tapeshift_groups import comparable
+
 
 @dataclass(frozen=True)
 class Window:
@@ -74,21 +76,38 @@ def _local_gaps(pair):
         yield (left["a"][0], left["b"][0]), right["a"][1]-left["a"][0], a, a+size
 
 
+def unavailable(item, report, clips):
+    """Apply the same pairing and timing rules to new and reopened excerpts."""
+    if len(item["files"]) != 2:
+        return "Only one recording is under review."
+    if item["pair"] is None:
+        return "The pictures could not be aligned. Compare the recordings separately."
+    pair = report["pairs"][item["pair"]]
+    names = [f["path"] for f in item["files"]]
+    if len(set(names)) != 2 or set(names) != {pair["a"],pair["b"]}:
+        raise ValueError("Comparison paths disagree")
+    a, b = (clips[pair[s]] for s in "ab")
+    if not comparable(a,b):
+        return "These recordings belong to different review groups."
+    if pair["type"] == "byte-identical":
+        return "Every byte matches. Playback is unnecessary."
+    if any(c.get("events",{}).get("cadence_break_frames") for c in (a,b)):
+        return "Frame timing jumps in this section. Check the recordings separately."
+    if not pair.get("frames") or any(not c.get("rate") or not 1 <= Fraction(c["rate"]) <= 120 for c in (a,b)):
+        return "No supported frame timing was recorded for this overlap."
+    if Fraction(a["rate"]) != Fraction(b["rate"]) or "comparison_rate" in pair:
+        return "These frame rates differ. A synchronized excerpt could hide frames."
+    return ""
+
+
 def plan(item, report, clips, context=2):
     """Return independent groups of playable windows. Never change a recommendation."""
-    if item["pair"] is None or len(item["files"]) != 2 or item["kind"] == "copy":
+    if unavailable(item, report, clips):
         return []
     pair = report["pairs"][item["pair"]]
     names = [f["path"] for f in item["files"]]
-    if set(names) != {pair["a"],pair["b"]}:
-        raise ValueError("Comparison paths disagree")
-    a, b = (clips[pair[s]] for s in "ab")
-    if (pair["type"] == "byte-identical" or any(c.get("events",{}).get("cadence_break_frames")
-                                                  for c in (a,b))):
-        return []
+    a,b = (clips[pair[s]] for s in "ab")
     rate = Fraction(a["rate"])
-    if not 1 <= rate <= 120 or rate != Fraction(b["rate"]) or "comparison_rate" in pair:
-        return []
     order = (0,1) if names[0] == pair["a"] else (1,0)
     starts = (pair["a_start"],pair["b_start"])
     length = pair["frames"]
@@ -155,4 +174,30 @@ def plan(item, report, clips, context=2):
                     break
         else:
             add(starts,length,blocks,"Sound block")
+    if not groups and not multi:
+        # The common PCM samples can all agree even when one track stops
+        # before the picture. Follow the scan's one-sample rounding allowance.
+        tails = []
+        for index,t in enumerate(tracks):
+            if not t.get("samples") or t.get("exact", True):
+                continue
+            audio = [c.get("audio", []) for c in (a,b)]
+            if not all(index < len(streams) for streams in audio):
+                continue
+            sr = audio[0][index].get("rate")
+            if (sr and sr == audio[1][index].get("rate")
+                    and t["samples"] < round(length*sr/rate)-1):
+                tails.append((floor(t["samples"]*rate/sr),length))
+        if tails:
+            add(starts,length,tails,"Sound tail")
+    if not groups and not multi and pair.get("exact_frames") == length:
+        # No detected picture difference to illustrate. Show only verified
+        # overlap boundaries, never padded/repeated frames beyond an endpoint.
+        width = min(length,2*round(context*rate))
+        order_starts = tuple(starts[i] for i in order)
+        result = [Window(order_starts,width,rate,(),0,"Overlap start","Shared footage",0,0)]
+        if length > width:
+            origin = tuple(start+length-width for start in order_starts)
+            result.append(Window(origin,width,rate,(),width-1,"Overlap end","Shared footage",0,0))
+        return result
     return [w for group in groups for w in group][:6]

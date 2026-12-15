@@ -15,7 +15,7 @@ from time import monotonic, time_ns
 from tapeshift_av import FORMATS, MAX_WORK, movie
 from tapeshift_guide import questions
 from tapeshift_paths import absolute_report
-from tapeshift_windows import plan
+from tapeshift_windows import plan, unavailable
 
 MAX_CLIPS = 24
 RENDERER = "tapeshift.av/1"
@@ -77,7 +77,7 @@ def options(parser, saved=False):
     parser.add_argument("--item",type=int,action="append",default=[],help="only this review item (1-based, repeatable)")
     parser.add_argument("--context",type=int,default=2,metavar="SECONDS",help="context per side (2–5)")
     if saved:
-        parser.add_argument("--previews",type=int,default=6,metavar="N",help="maximum excerpts (0–24)")
+        parser.add_argument("--previews",type=int,default=MAX_CLIPS,metavar="N",help="maximum excerpts (0–24, default 24)")
         parser.add_argument("--no-cache",action="store_true",help="skip saved playback cache")
 
 
@@ -93,10 +93,17 @@ def _hash(obj):
 
 
 def _identity(report):
-    # Bind the presentation order as well as the report. Changes to the
-    # guide must never attach an old movie to a different pair of files.
+    # Legacy receipts contain only screen positions. They are safe to
+    # reopen only when *every* pair and its presentation order agree.
     queue = [[q["pair"],[f["path"] for f in q["files"]]] for q in questions(absolute_report(report))]
     return _hash([{k:v for k,v in report.items() if k != "previews"},queue])
+
+
+def _keys(report, cards):
+    """New receipts survive independent --item runs and reordered queues."""
+    scan = _hash({k:v for k,v in report.items() if k != "previews"})
+    return {i:_hash(["pair/v1",scan,q["pair"],[f["path"] for f in q["files"]]])
+            for i,q in enumerate(cards) if q["pair"] is not None}
 
 
 def _private(path):
@@ -181,33 +188,50 @@ def _load(folder,key):
 def restore(report, directory, budget=96, limit=MAX_CLIPS):
     """Reopen with no FFmpeg or media access. Missing copies fall back to stills."""
     folder = directory/FOLDER
-    for receipt in _load(folder,_identity(report)):
+    if not folder.is_dir() or folder.is_symlink() or folder.resolve() != folder:
+        return {}
+    view = absolute_report(report)
+    cards = questions(view)
+    clips = {c["path"]:c for c in view["clips"]}
+    legacy = next((r for r in _load(folder,_identity(report)) if isinstance(r,dict)),{})
+    entries,queue = {},[]
+    for index,key in _keys(report,cards).items():
         try:
-            entries = {}
-            total = count = 0
-            seen = set()
-            for index,entry in receipt.items():
-                current = entries[int(index)] = dict(samples=[],notice=entry.get("notice",""),folder=FOLDER)
-                for sample in entry["samples"]:
-                    names = set(_names(sample))-seen
-                    if count >= limit:
-                        current["notice"] = "More samples were omitted by the playback limit."
-                        continue
-                    try:
-                        size = sum(len(_asset(folder,name)) for name in names)
-                        if total+size > budget << 20:
-                            raise ValueError("Playback budget reached")
-                    except (OSError,ValueError):
-                        current["notice"] = "Saved playback is unavailable. Check stills and original recordings."
-                        continue
-                    seen.update(names)
-                    total += size
-                    count += 1
-                    current["samples"].append(sample)
-            return entries
-        except (KeyError,ValueError,TypeError,AttributeError,RecursionError):
+            if unavailable(cards[index],view,clips):
+                continue
+            entry = next(_load(folder,key),legacy.get(str(index)))
+            if not isinstance(entry,dict) or not isinstance(entry.get("samples"),list) or not entry["samples"]:
+                continue
+            entries[index] = dict(samples=[],folder=FOLDER)
+            queue.extend((rank,index,sample) for rank,sample in enumerate(entry["samples"][:6]))
+        except (KeyError,ValueError,TypeError,AttributeError,IndexError,ArithmeticError):
             continue
-    return {}
+    total = count = 0
+    seen = set()
+    # Share the page budget across questions before adding second excerpts.
+    for rank,index,sample in sorted(queue,key=lambda t:t[:2]):
+        current = entries[index]
+        if count >= limit:
+            current["notice"] = ("Playback limit reached. Reopen with a higher --previews count (up to 24)."
+                                 if limit < MAX_CLIPS else
+                                 f"Only 24 excerpts fit on a page. Use --item {index+1} for a focused review.")
+            continue
+        try:
+            names = set(_names(sample))
+            if not names:
+                raise ValueError("Empty sample")
+            size = sum(len(_asset(folder,name)) for name in names-seen)
+        except (KeyError,OSError,ValueError,TypeError):
+            current["notice"] = "Saved playback is missing or damaged. Rebuild this excerpt with the archive connected."
+            continue
+        if total+size > budget << 20:
+            current["notice"] = "Playback size budget reached. Increase --av-max-mib or select fewer items."
+            continue
+        seen.update(names)
+        total += size
+        count += 1
+        current["samples"].append(sample)
+    return entries
 
 
 def _cached(folders,key):
@@ -231,7 +255,7 @@ def _key(pair,w,tool):
 def _publish(folder,assets,used,remaining):
     size = sum(len(data) for name,data in assets.items() if name not in used)
     if size > remaining:
-        raise ValueError("Preview byte budget reached")
+        raise ValueError("Playback size budget reached. Increase --av-max-mib or select fewer items")
     for name,data in assets.items():
         if name in used:
             continue
@@ -243,26 +267,62 @@ def _publish(folder,assets,used,remaining):
     return size
 
 
-def _schedule(report,clips,items,context,result):
-    queue = []
-    for index,item in enumerate(questions(report)):
-        if (items and index+1 not in items) or item["pair"] is None or item["kind"] == "copy":
+def notices(report, reason):
+    """Keep missing playback explicit without adding a player or touching media."""
+    view = absolute_report(report)
+    clips = {c["path"]:c for c in view["clips"]}
+    result = {}
+    for index,item in enumerate(questions(view)):
+        if len(item["files"]) != 2:
             continue
-        if report["pairs"][item["pair"]]["type"]=="byte-identical":
+        try:
+            message = unavailable(item,view,clips) or reason
+        except (ValueError,KeyError,TypeError,ArithmeticError,IndexError):
+            message = "Timing is uncertain. Inspect the recordings separately."
+        result[index] = dict(samples=[],notice=message)
+    return result
+
+
+def _schedule(report,clips,cards,items,context,result):
+    queue = []
+    for index,item in enumerate(cards):
+        if len(item["files"]) != 2:
             continue
         entry = result[index] = dict(samples=[])
         try:
-            pair = [clips[f["path"]] for f in item["files"]]
+            reason = unavailable(item,report,clips)
+            if reason:
+                entry["notice"] = reason
+                continue
+            if items and index+1 not in items:
+                entry["notice"] = f"Playback was requested for other items. Include --item {index+1} to preview this comparison."
+                continue
             windows = plan(item,report,clips,context)
             if not windows:
-                entry["notice"] = "No reliable synchronized range. Check the full evidence and original files."
+                entry["notice"] = "No reliable synchronized range was found. Inspect the recordings separately."
                 continue
+            pair = [clips[f["path"]] for f in item["files"]]
             for rank,w in enumerate(windows):
                 queue.append((rank,index,pair,w))
         except (ValueError,KeyError,TypeError,ArithmeticError,IndexError):
             entry["notice"] = "Uncertain timing. Inspect the original recordings independently."
     # Give each pair one turn before returning for more windows.
     return sorted(queue,key=lambda t:t[:2])
+
+
+def _reason(exc):
+    if isinstance(exc,subprocess.TimeoutExpired):
+        return "Preview decoding ran out of time"
+    if isinstance(exc,FileNotFoundError):
+        return ("FFmpeg or FFprobe is missing" if exc.filename in ("ffmpeg","ffprobe")
+                else "Recording unavailable. Reconnect the archive and check the selected media folders")
+    if isinstance(exc,PermissionError):
+        return "Access denied. Check permissions for the recordings and review folder"
+    if isinstance(exc,subprocess.SubprocessError):
+        return "FFmpeg could not decode or encode this excerpt"
+    if type(exc) is ValueError:
+        return str(exc).rstrip(".")
+    return "Could not read the recording or save playback"
 
 
 def build(report, roots, directory, limit, *, budget=96, items=(), context=2,
@@ -278,9 +338,9 @@ def build(report, roots, directory, limit, *, budget=96, items=(), context=2,
     clips = {c["path"]:c for c in report["clips"]}
     if len(clips) != len(report["clips"]):
         raise ValueError("Ambiguous recording paths in scan")
-    identity = _identity(saved)
+    cards = questions(report)
     result,checked,used,failed = {},{},set(),set()
-    queue = _schedule(report,clips,items,context,result)
+    queue = _schedule(report,clips,cards,items,context,result)
     if not queue:
         return result
     folder = (_private(directory/FOLDER) if cache else
@@ -299,7 +359,8 @@ def build(report, roots, directory, limit, *, budget=96, items=(), context=2,
         if index in failed:
             continue
         if attempts >= limit:
-            entry["notice"] = "Playback count limit reached. Check the complete ranges below."
+            entry["notice"] = (f"Playback limit reached. Use --item {index+1} to focus on this comparison."
+                               if not entry["samples"] else "Playback limit reached. Additional excerpts were omitted.")
             continue
         try:
             with ExitStack() as stack:
@@ -330,8 +391,8 @@ def build(report, roots, directory, limit, *, budget=96, items=(), context=2,
                                               marks=w.marks,cue=w.cue,label=w.label,kind=w.kind,
                                               total=w.total,event=w.event))
         except (OSError,subprocess.SubprocessError,ValueError,TypeError,KeyError,IndexError,ArithmeticError) as exc:
-            reason = str(exc) if type(exc) is ValueError else "Read or decoder failure"
-            entry["notice"] = f"Playback unavailable. {reason}. Check the originals."
+            reason = _reason(exc)
+            entry["notice"] = f"Playback unavailable. {reason}."
             print(f"Item {index+1} · {reason}",file=sys.stderr)
             failed.add(index)
     for name,stamp in checked.items():
@@ -339,17 +400,22 @@ def build(report, roots, directory, limit, *, budget=96, items=(), context=2,
             if _stamp(fd) != stamp:
                 raise ValueError("Media changed before playback publication")
     if cache and any(e["samples"] for e in result.values()):
-        _receipt(folder,identity,result)
+        for index,key in _keys(saved,cards).items():
+            if result.get(index,{}).get("samples"):
+                _receipt(folder,key,result[index])
     print(f"Playback · {size:,} media bytes · {hits} cache hits · {monotonic()-started:.2f} s",file=sys.stderr)
     return result
 
 
 def prepare(report,roots,directory,args,workspace=None):
-    if not args.av_previews or args.previews == 0:
+    if args.previews == 0:
+        return notices(report,"Previews were disabled with --previews 0.")
+    if not args.av_previews:
         return {}
     try:
         return build(report,roots,directory,min(args.previews,MAX_CLIPS),budget=args.av_max_mib,
                      items=args.item,context=args.context,cache=not args.no_cache,workspace=workspace)
     except (OSError,ValueError,subprocess.SubprocessError) as exc:
-        print(f"Playback unavailable. {exc}. Retaining the evidence-only review.",file=sys.stderr)
-        return {}
+        message = f"Playback unavailable. {_reason(exc)}."
+        print(message,"Retaining the evidence-only review.",file=sys.stderr)
+        return notices(report,message)

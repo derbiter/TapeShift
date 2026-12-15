@@ -3,8 +3,8 @@
 Unreleased development build `2.0.0-dev.1`. Run `./tapeshift.sh --version` to check your checkout.
 
 TapeShift converts DV and AVI captures into ProRes HQ masters and proxies.
-Its experimental read-only verifier compares original captures and derivatives,
-flags possible damage and guides you through a private, offline review.
+Its experimental read-only verifier checks for duplicate captures, duplicate
+exports and possible damage. Review the findings privately, offline.
 
 ## Requirements
 
@@ -30,6 +30,16 @@ running FFmpeg or repeating the scan. The archive can stay disconnected.
 Keep the HTML beside its private `tapeshift-av/` folder for offline playback.
 Without playable assets, use the stills and frame cues.
 
+**Start with the two paths.** Originals are compared with other originals
+and always kept. Exports are compared within their own group, such as two
+interlaced masters. An AVI and its ProRes export can be linked in the
+provenance checks. They never compete for a keeper.
+
+Choose **Keep both**, **Flag for inspection** or **Decide later** on
+uncertain pairs. Only verified exports can be flagged as duplicates or
+covered by another export. **Save review** downloads your notes, including
+full paths. No choice changes files or Finder tags.
+
 ### Add motion and sound to a saved scan
 
 With the drives mounted, select the folders TapeShift may read. Repeat
@@ -43,13 +53,10 @@ With the drives mounted, select the folders TapeShift may read. Repeat
 TapeShift checks selected files against their saved SHA-256 before preparing
 short, synchronized A/B movies. It writes a new page outside the archive.
 Use `--item 2 --context 4` to focus on the second review item with more
-context. Creating movies requires FFmpeg with libx264 and AAC.
-`--previews 6 --av-max-mib 96` are the default count and media limits.
-
-Compare the frames and check the full paths, then choose **Agree**,
-**Disagree** or **Decide later**. **Save review** downloads your notes.
-Keep these private. They include absolute paths and never trigger cleanup.
-See [visual review](QC.md) for restoring decisions and checking differences.
+context. Creating movies requires FFmpeg with libx264 and AAC. The default
+playback limits are 24 excerpts and 96 MiB per page. Byte-identical files
+need no movies. See [visual review](QC.md) for missing previews, inspecting
+subtle differences and restoring decisions.
 
 ## Start a read-only pilot
 
@@ -89,8 +96,9 @@ open "$audit/report.html"
   audio comparisons, source associations and keeper recommendations.
 - [DV checks](DV.md) inspect encoded DV25 blocks for signs of damage or
   concealment, including errors that can survive a clean video decode.
-- [Visual review](QC.md) includes up to six examples by default. Set
-  `--previews 0` to omit images. Keep reports and cached previews private.
+- [Visual review](QC.md) includes up to six still comparisons by default
+  without playback. Set `--previews 0` to omit new images and movies.
+  Keep reports and cached previews private.
 
 To continue after an interruption or repeat an audit, reuse both paths.
 TapeShift rechecks file hashes and reuses eligible fingerprints, comparisons

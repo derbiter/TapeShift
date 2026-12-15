@@ -1,0 +1,14 @@
+.focus-frame{position:relative;min-width:0}
+.focus-frame .focus-outline{position:absolute;top:0;left:0;width:100%;height:100%;object-fit:contain}
+.focus-outline{pointer-events:none}
+.difference-panel{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;color:var(--muted);font-size:13px;margin-top:7px}
+.difference-panel:empty{display:none}
+.difference-panel>div:only-child{grid-column:1/-1}
+.difference-panel canvas{display:block;margin-top:4px;width:100%;height:clamp(100px,18vh,180px);border-radius:6px;background:#0c1d23;object-fit:contain;image-rendering:pixelated}
+.difference-panel>div:last-child canvas{filter:brightness(var(--difference-gain,8));background:black}
+#exact .difference-panel,#exact .explain{margin-inline:8px}
+@media(max-width:600px){
+  .difference-panel{font-size:11px;gap:4px}
+  .difference-panel canvas{height:23vw}
+  .difference-panel>div:only-child canvas{height:40vw}
+}

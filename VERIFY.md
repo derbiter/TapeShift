@@ -53,19 +53,20 @@ Use the same original archive and audit paths. Keep the hidden
 
 ```bash
 ./tapeshift.sh verify "/Volumes/Archive/Tape 01" --output "$HOME/Tape01-playback" \
-  --av-previews --previews 6 --av-max-mib 96
+  --av-previews
 ```
 
 Motion rendering runs after comparisons, integrity checks, Finder validation
 and keeper selection. The output JSON excludes preview media. Without
-`--av-previews` the existing JPEG workflow remains the default. Set
-`--previews 0` to omit new stills and movies. Playback uses one renderer
-at a time, independently of scan jobs and transcode threading.
+`--av-previews` the existing JPEG workflow remains the default. Playback
+defaults to 24 excerpts and 96 MiB per page. Set `--previews 0` to omit
+new stills and movies. Playback uses one renderer at a time, independently
+of scan jobs and transcode threading.
 
 The [review guide](QC.md) explains timing, supported audio layouts and
 coverage. To add playback to an existing report, use the explicit
 [enrichment command](PILOT.md#add-playback-to-a-saved-pilot). It reads
-only approved, hash-checked recordings. Votes and playback success
+only approved, hash-checked recordings. Decisions and playback success
 never change the scan result.
 
 ## What it does
@@ -74,7 +75,10 @@ never change the scan result.
   SHA-256. Select several roots by passing multiple paths to `verify`.
   [Pilot mode](PILOT.md) adds a storage estimate and optional output defaults.
   [DV evidence](DV.md) explains Sony index hints. Keep all auxiliary files.
-* Separates source, interlaced, deinterlaced, proxy, and other derivative variants.
+* Compares original AVI and DV captures with each other. Exports stay in
+  separate groups for interlaced, deinterlaced, proxy and other renders.
+  Exports must also share a file extension and matching video codec and
+  profile fields. Source-to-export links trace provenance and check exports.
   In names such as `2025-01-01_123456_0123abcd_deinterlaced.mov`, the timestamp
   prefix and eight-character hexadecimal capture ID remain separate. A filename
   is a discovery hint, never evidence of identity or capture lineage.
@@ -105,39 +109,42 @@ never change the scan result.
   video-aligned result stands. None of these checks promote a candidate.
 * Inspects [DV25 blocks](DV.md) for structural problems, embedded audio errors
   and video status markers. A concealed error can be invisible in the decoded
-  image. The [visual report](QC.md) samples up to six discrepancies by default.
-  Use `--previews N` to choose 0 through 48.
+  image. The [visual report](QC.md) samples up to six still groups by default
+  without playback. Use `--previews N` to choose 0 through 48.
 * Checks [transcode records](MANIFEST.md) against scanned hashes. Legacy
   files may have content overlaps or name-only hints. Neither proves lineage.
   Complete non-silent PCM hash agreement can narrow video matches.
   Other overlaps remain visible. A source outside the scope stays unresolved.
   No variants are assumed.
   Repeat `--expect interlaced`, `--expect deinterlaced` or `--expect proxy`
-  to list variants absent from identified associations. Treat apparent
-  truncation, including exports near the legacy 19:45 cap, as a review item.
+  to list variants absent from identified associations. Check the provenance
+  section for possible truncation, including exports near the legacy 19:45 cap.
 
 ## Review and keeper rules
 
-The tool recommends retaining everything unless a clean file has byte-identical
-content or full verified coverage in a single retained file of the same variant.
+**Keep every original**, even when two captures have identical bytes.
+Compare original captures for duplicate footage, damage and possible recovery
+points. Only exports can count toward potential savings.
+
+A candidate export needs a clean, retained export of the same kind that has
+identical bytes or fully verified coverage of the candidate.
 Non-byte-identical verification requires every aligned frame hash to agree,
 matching video format and exact PCM in all compatible tracks, known zero-based
 stream timing, no extra unverified data streams, and complete audio coverage of
 the proposed candidate. Candidate keepers cannot themselves be candidates for
 removal. Skipped paths or files changing during the scan suppress recommendations.
 
-These are **review candidates**, not approvals. Never substitute a derivative for
-an original AVI/DV. Keep IDX files, CF structure, source-level metadata and
-independent backups even where decoded content matches. DV packets may contain
-additional tape metadata that decoded video/audio hashes do not capture.
+Flagging a copy records an opinion only. Keep IDX files, CF structure,
+source-level metadata and independent backups even where decoded content
+matches. DV packets may contain additional tape metadata that decoded
+video/audio hashes do not capture.
 Approximate or partial overlaps, frame/audio differences, decode errors, and
 unresolved cases are not redundant-coverage candidates. If two captures have
 complementary good segments, retain both and inspect those ranges separately.
 
 Decoded-only candidates are limited to supported integer PCM in non-DV
-streams. Retain DV unless the entire file matches another copy. Byte matches
-still require integrity review. A longer capture with damage cannot serve as
-a clean keeper. In multi-offset DV comparisons, two exact runs can bracket
+streams. Byte matches still require integrity review. A damaged file cannot
+serve as a clean keeper. In multi-offset DV comparisons, two exact runs can bracket
 an event. Equal gaps support a local alignment hypothesis. Unequal gaps
 only identify a window to inspect. A counterpart without a recorded marker
 can still be damaged. Listen and inspect each range before making decisions.
@@ -149,7 +156,7 @@ get a duplicate suggestion. The full report also lists identical originals,
 missing expected variants and other findings that may have no review card.
 A short or empty queue does not establish uniqueness.
 
-- Candidate sizes count logical file bytes. Reclaimed space may differ.
+- Candidate sizes count logical export bytes only. Reclaimed space may differ.
 - Frame positions are zero-based and ranges end-exclusive.
 - Mismatch ranges start at the overlap origin. Add each file's start frame
   after allowing for alternate-frame sampling in 2× comparisons. Pair detail
@@ -162,7 +169,7 @@ A short or empty queue does not establish uniqueness.
 
 Before any cleanup, verify the retained file and an independent backup, check
 sidecars, timecode, all metadata and NLE references, and review the report's
-disagreements. The tool cannot perform or authorize cleanup.
+items flagged for inspection. The tool cannot perform or authorize cleanup.
 
 ## Limits and acceptance testing
 

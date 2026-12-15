@@ -1,5 +1,6 @@
 """Exercise actual FFmpeg files, including independent stereo tracks and field clocks."""
 from array import array
+from fractions import Fraction
 import hashlib
 import json
 from pathlib import Path
@@ -12,6 +13,7 @@ from unittest.mock import patch
 import tapeshift_motion as av
 from tapeshift_guide import questions
 from tapeshift_verify import main as verify
+from tapeshift_windows import Window
 from test_motion import example
 
 
@@ -131,6 +133,32 @@ class PlaybackIntegration(unittest.TestCase):
                 self.assertLess(max(map(abs,samples[1::2])),100)
             else:
                 self.assertGreater(max(samples[1::2]),2000)
+
+    def test_silent_dv_previews_keep_the_last_frame_and_full_duration(self):
+        for height,pix,rate in ((576,"yuv420p",Fraction(25)),(480,"yuv411p",Fraction(30000,1001))):
+            with self.subTest(rate=rate):
+                work = self.audit/str(height)
+                work.mkdir()
+                paths = [self.media/f"{height}-{side}.avi" for side in "AB"]
+                window = Window((0,0),30,rate,((28,30),),28,"Change","Picture",2,0)
+                for path,change in zip(paths,("",",drawbox=40:40:16:8:black:t=fill:enable='gte(n,28)'")):
+                    subprocess.run(["ffmpeg","-nostdin","-v","error","-f","lavfi","-i",
+                                    f"testsrc2=s=720x{height}:r={rate}","-frames:v","30",
+                                    "-vf",f"format={pix}{change}","-threads","1","-c:v","dvvideo",
+                                    str(path)],check=True)
+                clips = [dict(path=str(p),streams=[dict(codec_type="video",width=720,height=height)])
+                         for p in paths]
+                with paths[0].open("rb") as a, paths[1].open("rb") as b:
+                    sample,assets = av.movie(work,(a.fileno(),b.fileno()),clips,window)
+                probe = json.loads(subprocess.check_output([
+                    "ffprobe","-v","error","-select_streams","v:0","-show_entries",
+                    "stream=duration_ts,time_base:frame=best_effort_timestamp","-of","json",
+                    str(assets[sample["picture"]])]))
+                stream = probe["streams"][0]
+                tick = Fraction(stream["time_base"])
+                self.assertEqual([f["best_effort_timestamp"]*tick for f in probe["frames"]],
+                                 [n/rate for n in range(window.frames)])
+                self.assertEqual(stream["duration_ts"]*tick,window.frames/rate)
 
     def test_30_second_freeze_and_resuming_an_interruption(self):
         r = self.fixture("freeze",44)

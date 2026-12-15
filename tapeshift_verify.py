@@ -20,6 +20,7 @@ import tempfile
 
 import tapeshift_pilot as scope
 from tapeshift_paths import absolute_report
+from tapeshift_groups import group
 from tapeshift_cache import Cache, fingerprint, workspace
 from tapeshift_dv import analyze as analyze_dv
 from tapeshift_manifest import verify_records
@@ -846,7 +847,10 @@ def audit(root, scratch, jobs=1, cache=None, previews=0, *, roots=None, roles=No
     manifests = verify_records(root, clips)
     for record in manifests:
         lookup[record["derivative"]].manifest = record
-    pairs, audio_matches = [], []
+    # Match only within a review group. Source/export links are kept
+    # separately for provenance, never in the duplicate graph or previews.
+    pairs, audio_matches, provenance_links = [], [], []
+    groups = [group(dict(path=str(c.path), variant=c.variant, streams=c.probe.get("streams",[]))) for c in clips]
     recommendations={name:"Retain: no verified redundant coverage" for name in lookup}
     print(f"Comparing {len(clips)} clips",file=sys.stderr,flush=True)
     audio_version = digest(Path(__file__).with_name("tapeshift_audio.py"))
@@ -863,13 +867,16 @@ def audit(root, scratch, jobs=1, cache=None, previews=0, *, roots=None, roles=No
                       file=sys.stderr,flush=True)
             compared += 1
             b=clips[j]
-            links = audio_links(a,b)
+            same = groups[i] == groups[j]
+            if not same and (a.variant=="source") == (b.variant=="source"):
+                continue
+            links = audio_links(a,b) if same else []
             if links:
                 audio_matches.append(dict(a=str(a.path.relative_to(root)),b=str(b.path.relative_to(root)),
                                           tracks=links))
             try:
                 evidence=cached_comparison(a,b,cache)
-                if evidence:
+                if evidence and same:
                     audio_offsets(a,b,cache,evidence,audio_version)
             except OSError as e:
                 skipped.append(f"Comparison failed: {a.path} / {b.path}: {e}")
@@ -878,6 +885,10 @@ def audit(root, scratch, jobs=1, cache=None, previews=0, *, roots=None, roles=No
                 continue
             pa,pb=str(a.path.relative_to(root)),str(b.path.relative_to(root))
             evidence.update(a=pa,b=pb,rate=str(a.rate))
+            if not same:
+                evidence["verified"] = False
+                provenance_links.append(evidence)
+                continue
             if any(c.manifest.get("status") in ("invalid", "unresolved", "mismatch") for c in (a,b)):
                 evidence.update(verified=False, reason="Provenance needs review")
             if a.rate and b.rate:
@@ -933,7 +944,7 @@ def audit(root, scratch, jobs=1, cache=None, previews=0, *, roots=None, roles=No
             view.get("jpeg") for item in result["previews"] for view in item["views"]):
         cache.put("previews", preview_key, result["previews"])
     result["sony"] = tapeshift_review.sony(result)
-    result["provenance"] = provenance(clips,idx,root,pairs,expected)
+    result["provenance"] = provenance(clips,idx,root,provenance_links,expected)
     # Keepers cannot depend on another proposed removal. Choose a single
     # retained, clean, same-kind file; never propose dropping a source for MOV.
     order=sorted(range(len(clips)),key=lambda i:(-len(clips[i].frames),-clips[i].size,str(clips[i].path)))
@@ -946,6 +957,10 @@ def audit(root, scratch, jobs=1, cache=None, previews=0, *, roots=None, roles=No
             relationships[pair["b"]].append(pair)
     for i in order:
         c=clips[i]; name=str(c.path.relative_to(root)); keeper=None
+        if c.variant == "source":
+            if c.clean:
+                recommendations[name] = "Keep original capture and sidecars, even if another capture matches."
+            continue
         if c.clean and not skipped:
             for p in relationships[name]:
                 is_a=name==p["a"]
@@ -993,13 +1008,15 @@ def main(argv=None, pilot=False):
     parser.add_argument("--preflight", action="store_true", help="estimate coverage and storage only")
     parser.add_argument("--output", required=not pilot, type=Path, help="local audit folder outside archive")
     parser.add_argument("--jobs", type=int, default=min(2,os.cpu_count() or 1), help="parallel scans")
-    parser.add_argument("--previews", type=int, default=6, help=f"HTML preview limit (0 to {MAX_PREVIEWS})")
+    parser.add_argument("--previews", type=int, help=f"Preview limit (0 to {MAX_PREVIEWS}, default 6 or 24 with --av-previews)")
     import tapeshift_motion as av
     av.options(parser)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--resume", action="store_true", help="reuse a previous audit or continue an interrupted scan")
     mode.add_argument("--no-cache", action="store_true", help="skip persistent checkpoints")
     args = parser.parse_args(argv)
+    if args.previews is None:
+        args.previews = av.MAX_CLIPS if args.av_previews else 6
     av.validate(parser,args)
     if args.jobs < 1 or not 0 <= args.previews <= MAX_PREVIEWS:
         parser.error(f"jobs must be positive and previews must be 0 to {MAX_PREVIEWS}")
@@ -1053,7 +1070,7 @@ def main(argv=None, pilot=False):
             motion = {}
             if not result["skipped"] and result.get("media_changed") is False:
                 motion = av.prepare(result,roots,dest,args,workspace=output)
-            page = report_html(result,motion=motion)
+            page = report_html(result,motion=motion,report_path=dest/"report.json")
             with (dest / "report.html").open("x", encoding="utf-8") as f:
                 f.write(page)
         from tapeshift_guide import brief

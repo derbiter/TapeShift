@@ -34,6 +34,33 @@ class UnitTests(unittest.TestCase):
 
 @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"),"FFmpeg required")
 class MediaTests(unittest.TestCase):
+    def test_original_and_export_copies_have_independent_verdicts(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base=Path(tmp).resolve()
+            root=base/"recordings"
+            root.mkdir()
+            original=root/"01_0001_2001-02-03_040506.AVI"
+            render=root/"01_0001_2001-02-03_040506_12345678_interlaced.mov"
+            subprocess.run(["ffmpeg","-nostdin","-v","error","-f","lavfi","-i",
+                            "testsrc2=size=160x120:duration=2:rate=25","-f","lavfi","-i",
+                            "sine=frequency=650:sample_rate=48000:duration=2",
+                            "-c:v","png","-c:a","pcm_s16le",str(original)],check=True)
+            subprocess.run(["ffmpeg","-nostdin","-v","error","-i",str(original),
+                            "-c","copy",str(render)],check=True)
+            shutil.copyfile(original,root/"backup.avi")
+            shutil.copyfile(render,root/"copy_interlaced.mov")
+            shutil.copyfile(render,root/"copy_deinterlaced.mov")
+            out=base/"audit"
+            self.assertEqual(v.main([str(root),"--output",str(out)]),0)
+            scan=json.loads((out/"report.json").read_text())
+            self.assertEqual(len(scan["pairs"]),2)
+            self.assertTrue(all(p["type"]=="byte-identical" for p in scan["pairs"]))
+            self.assertEqual(scan["potential_logical_bytes"], render.stat().st_size)
+            candidate, = scan["candidates"]
+            self.assertEqual({candidate["keeper"],candidate["candidate"]},
+                             {str(render),str(root/"copy_interlaced.mov")})
+            self.assertIn("Keep both originals",(out/"report.html").read_text())
+
     def test_real_decodes(self):
         with tempfile.TemporaryDirectory() as tmp:
             base=Path(tmp).resolve(); root=base/"media"; root.mkdir(); report_dir=base/"report"
@@ -88,8 +115,12 @@ class MediaTests(unittest.TestCase):
             self.assertFalse(bad_audio["verified"])
             self.assertEqual(bad_audio["audio"]["status"],"PCM mismatch or incomplete")
             self.assertFalse(any(c["candidate"] in (str(changed),str(changed_audio)) for c in data["candidates"]))
-            self.assertTrue(any(p["type"]=="2x-rate approximate overlap" and not p["verified"] and
-                                {p["a"],p["b"]}=={str(source),str(bob)} for p in pairs))
+            row=next(r for r in data["provenance"] if r.get("derivative")==str(bob))
+            self.assertTrue(any(e["type"]=="2x-rate approximate overlap" and not e["verified"] and
+                                e["source"]==str(source) for e in row["content_evidence"]))
+            variants = {c["path"]:c["variant"] for c in data["clips"]}
+            for p in pairs+data["audio_matches"]:
+                self.assertEqual(variants[p["a"]],variants[p["b"]])
             pair=next(p for p in pairs if {p["a"],p["b"]}=={str(original),str(contained)})
             self.assertEqual(pair["type"],"contained overlap")
             self.assertEqual(pair["exact_frames"],50)

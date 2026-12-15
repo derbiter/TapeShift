@@ -124,6 +124,7 @@ def _capture(work, fds, clips, w, tracks, indices, fast):
     if fast:
         cmd.append("-copyts")
     graph, extra = [], []
+    unit = f"{w.rate.denominator}/{w.rate.numerator}"
     for i,(fd,clip,start) in enumerate(zip(fds,clips,w.starts)):
         fmt = FORMATS[Path(clip["path"]).suffix.lower()]
         if fast:
@@ -131,7 +132,6 @@ def _capture(work, fds, clips, w, tracks, indices, fast):
         cmd += ["-threads","2","-protocol_whitelist","file","-f",fmt,"-i",f"/dev/fd/{fd}"]
         trim = "pts" if fast else "frame"
         # Verify every sought frame against the scan's presentation clock.
-        unit = f"{w.rate.denominator}/{w.rate.numerator}"
         chain = (f"[{i}:v:0]settb=expr={unit},trim=start_{trim}={start}:end_{trim}={start+w.frames},"
                  f"showinfo@v{i}=checksum=0,setpts=N")
         if indices:
@@ -156,8 +156,11 @@ def _capture(work, fds, clips, w, tracks, indices, fast):
                      f"atrim=start_{trim}={first}:end_{trim}={first+t['count']},"
                      f"ashowinfo@a{n},asetpts=N/SR/TB[a{n}]")
         extra += ["-map",f"[a{n}]","-c:a","pcm_s32le","-f","s32le",str(work/f"{n}.raw")]
+    # hstack can leave the last packet with zero duration, hiding it in MP4.
+    # Set one frame's duration in muxer ticks without altering PTS or frame count.
     cmd += ["-filter_complex",";".join(graph),"-map","[v]","-map_metadata","-1","-map_chapters","-1",
-            "-fps_mode","passthrough","-enc_time_base:v",str(1/w.rate),"-c:v","libx264",
+            "-fps_mode","passthrough","-enc_time_base:v",unit,"-c:v","libx264",
+            "-bsf:v",f"setts=duration=round(({unit})/TB)",
             "-threads","2","-g",str(max(1,round(w.rate/2))),"-preset","veryfast","-crf","18",
             "-maxrate","5M","-bufsize","6M","-bf","0","-movflags","+faststart","-fs",str(MAX_MOVIE),str(base)]
     proc = subprocess.run(cmd+extra,pass_fds=tuple(fds),capture_output=True,timeout=180)

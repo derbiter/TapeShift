@@ -61,7 +61,7 @@ class SampleReview(unittest.TestCase):
         self.assertEqual(positions(samples(clips, [p])), [[2, 0], [3, 1]])
 
     def test_alternate_phase_is_an_estimate(self):
-        clips = [clip("a", "interlaced"), clip("b", "deinterlaced", rate="50", frames=120)]
+        clips = [clip("a", "deinterlaced"), clip("b", "deinterlaced", rate="50", frames=120)]
         p = pair("a", "b", [[4, 6]], comparison_rate="25", b_start=1,
                  mismatch_frames=[], exact_frames=0)
         items = samples(clips, [p])

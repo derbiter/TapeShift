@@ -5,6 +5,47 @@ use `./tapeshift.sh review --open` for the default pilot or pass an audit
 directory or `report.json` as described in the [pilot guide](PILOT.md).
 This uses saved evidence only. Drives can remain offline.
 
+## What am I deciding?
+
+Each choice records how you want to follow up. Nothing is moved, deleted
+or retagged. Check the full paths before choosing. **Copy path** gives
+you the location to open in an editor. If the browser selects the text
+instead, copy it manually.
+
+| Finding | What to record |
+| --- | --- |
+| A and B are byte-identical exports | **Flag A as a duplicate** to identify A for later review, or **Keep both** if both paths matter. |
+| Export B contains all checked picture and sound from A | **Flag A as covered** or **Keep both**. Metadata and editing projects may still depend on A. |
+| Two clips overlap, differ or have uncertain coverage | **Keep both** or **Flag for inspection** to revisit a specific problem. |
+| A single file needs checking | **Keep this file** or **Flag for inspection**. |
+
+Use **Decide later** if you need more evidence. **Undo** reverses a choice.
+Use the menu to revisit an item or **Review choices** to see your checklist.
+Original captures are protected even if their bytes match. Choose **Keep both
+originals** to close the item or **Flag for inspection** to follow up.
+Open **Export checks** for missing or possibly shortened exports.
+
+**Save review** downloads a private `TapeShift-review-*.json` with absolute
+paths, reasons and decisions. Use **Load review** with the same scan and
+questions. Keep older pages and saved decisions for reference. Earlier
+Agree/Disagree votes cannot answer the new questions automatically. Browser
+storage can be disabled or unavailable on a new page.
+
+## Where should I look?
+
+Open **Find differences in decoded frames** when available, or expand saved stills.
+The difference view opens automatically for paired frames. A box on each
+image points to a concentrated change. Compare the magnified crops of the
+same area in A and B. The **Difference** image brightens pixel changes
+by 8×, increasing to as much as 64× for very faint changes. The multiplier
+applies to intensity. For widespread changes inspect the full frame.
+Use **Hide differences** or **Show differences** to switch views.
+
+Scaling, compression and imperfect alignment can create differences.
+Matching previews cannot establish that the originals match. If a browser
+blocks local pixel access or a change is hard to see, open both recordings
+at the indicated positions and check the original frames and audio.
+
 ## Compare motion and sound
 
 Add `--av-previews` to `pilot` or `verify` to prepare playback after analysis.
@@ -25,15 +66,28 @@ The scan and its decisions stay separate from the generated excerpts.
    aligned runs, orange highlights differences or warnings and a blue
    outline marks the sampled windows. **See evidence** includes the
    numeric ranges, even for sections without a movie.
-4. For a short picture difference, open **Inspect exact decoded frames**
+4. For a short picture difference, open **Find differences in decoded frames**
    to check the original decoded positions and available neighbors.
    PNGs preserve RGB output from the decoder before playback scaling or
    deinterlacing. They are separate from the original pixel hashes.
    Inspect native YUV, fields and color in a suitable editor when needed.
 
-Byte-identical pairs display the SHA-256 and both paths. They require no
-playback. A missing sample, silence or a similar-looking movie cannot prove
-that any file is redundant.
+### Why is a preview missing?
+
+- **Identical bytes.** Compare the SHA-256 and full paths. No movie is needed.
+- **No reliable alignment.** A single clip or a pair with uncertain timing
+  may have no synchronized sample. Check the indicated moments separately.
+- **No playback saved.** Offline reopening only reuses existing assets.
+  Connect the drive and [add playback](PILOT.md#add-playback-to-a-saved-pilot).
+  Check the new item number first if you have an older report.
+- **Limit or render error.** Check the notice for that item. Retry a smaller
+  selection with `--item N` or adjust the byte limit as needed. A failed
+  sample never changes the verification result.
+
+A **Shared footage** sample shows aligned context. Check outside that window
+for unmatched material. **Sound tail** directs attention to the end of an
+audio track. A missing sample, silence or a similar-looking movie cannot
+prove that any file is redundant.
 
 ### Coverage and timing
 
@@ -70,8 +124,9 @@ that any file is redundant.
 
 ### Storage and recovery
 
-`--previews N` defaults to six and applies separately to still groups and
-movie excerpts. New scans allow up to 48 still groups and cap movies at 24.
+`--av-previews` allows up to 24 excerpts by default. A scan without playback
+defaults to six still groups. `--previews N` applies separately to still
+groups and movies. New scans accept 0–48, with at most 24 movies.
 Saved-scan enrichment accepts 0–24. Zero disables new rendering. The queue
 visits each eligible pair before allocating extra windows. `--av-max-mib N`
 limits distinct referenced media per page to 1–512 MiB, default 96. Reserve
@@ -95,32 +150,9 @@ rebuild. Preserve earlier output and choose a fresh private directory with
 FFmpeg with libx264 and AAC. Use a local browser that supports H.264/AAC.
 No server or network connection is required.
 
-## Work through the suggestions
-
-1. Check the paths and Finder tags. Use **Copy path** to locate a recording
-   in your editor or file manager. If the browser selects the path instead,
-   copy it manually. A time or frame cue points to a place to start.
-2. Compare the samples. Use the arrows for other saved frames, **Enlarge**
-   for a larger view or **Highlight changes** for an approximate overlay.
-   Orange marks strong differences in the second of two equal-sized JPEGs.
-   Scaling and compression can hide or introduce changes. Always inspect the
-   original frames at full resolution and listen to each audio track.
-3. Choose **Agree**, **Disagree** or **Decide later**. **Undo** reverses a
-   choice. Use the menu to revisit an item or review deferred items from the
-   summary. **Flag A as a duplicate** means the files are byte-identical.
-   **Flag A as covered** means B contains the checked picture and sound
-   from A. Both choices record an opinion only. Decisions never
-   change recordings, Finder tags or keeper recommendations.
-4. Choose **Save review** before closing. The browser downloads a
-   `TapeShift-review-*.json` containing absolute paths, reasons, suggestions
-   and decisions. **Load review** restores choices only for the same report
-   and matching list of suggestions. A new scan or a changed list needs a
-   fresh review. The page also tries to save choices in this browser.
-   Local storage may be disabled or unavailable on a new page.
-
 The HTML embeds its script, styles and available JPEGs. The optional MP4
-and PNG files are adjacent assets. Without JavaScript you can read all suggestions and
-expand the evidence, but interactive comparison and decision controls need it.
+and PNG files are adjacent assets. Without JavaScript you can read all
+suggestions and expand the evidence. Interactive controls need JavaScript.
 Keep reports, downloads and browser data private.
 
 ## Check the evidence
@@ -138,10 +170,8 @@ For 2× comparisons, each step advances two frames on the faster side.
 
 ## Saved JPEG limits
 
-A fresh scan selects up to six examples by default. Set `--previews N`
-from 0 to 48 on `pilot` or `verify`. Zero omits new images. Add `--no-cache`
-in a fresh audit to avoid persistent checkpoints. Previous reports and cached
-images remain intact.
+Add `--no-cache` in a fresh audit to avoid persistent checkpoints.
+Previous reports and cached images remain intact.
 
 - Selection favors DV video or structural markers and short differences.
   Samples may show the first and last changed frames and neighbors around
@@ -151,7 +181,7 @@ images remain intact.
   automatic frame pairing. Decoders can conceal damage.
 - FFmpeg reads through the last requested frame once per clip, with a
   180-second limit per clip. Failed extraction leaves a preview unavailable.
-  Preview availability and the overlay do not affect verification.
+  Preview availability and the difference view do not affect verification.
 - Scan JSON contains no images. Keep `report.html` beside `report.json` so
   `review` can reuse matching embedded JPEGs. A missing or mismatched page,
   or one larger than 128 MiB, can leave a text-only review. Offline reopening

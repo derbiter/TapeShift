@@ -20,7 +20,7 @@ JPEG = ("/9j/4AAQSkZJRgABAgAAAQABAAD//gAQTGF2YzYxLjE5LjEwMQD/2wBDAAgGBgcGBwgICAg
 
 
 def fixture(root, schema=3):
-    files = ["take & a.avi", "take b.mov"]
+    files = ["take & a.avi", "take b.avi"]
     if schema == 4:
         files = [str(root / name) for name in files]
     clips = [dict(path=name, frames=12, rate="25", variant="source", bytes=100,

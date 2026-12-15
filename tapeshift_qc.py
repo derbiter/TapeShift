@@ -8,9 +8,11 @@ import hashlib
 import json
 from pathlib import Path
 import re
+import shlex
 import subprocess
 
 from tapeshift_version import VERSION
+from tapeshift_groups import eligible, review_scope
 
 MAX_PREVIEWS = 48
 
@@ -47,7 +49,7 @@ def _frames(root, name, indices):
 
 
 def _candidates(report, clips, limit):
-    """Rank DV evidence, localized changes, context, then cross-format examples."""
+    """Rank DV evidence, localized changes, context and alternate-rate estimates."""
     def endpoints(start, end):
         if end - start == 1:
             yield start, ""
@@ -94,6 +96,8 @@ def _candidates(report, clips, limit):
     peers = defaultdict(list)
     bracketed = set()
     for number, pair in enumerate(report["pairs"]):
+        if not eligible(pair,clips):
+            continue
         a, b = (clips[pair[s]] for s in "ab")
         if pair.get("type") == "multiple matching regions":
             # An edit invalidates a global offset. Only use the local mapping
@@ -113,8 +117,8 @@ def _candidates(report, clips, limit):
                         yield (int(event.get("other_issues", False)), rank), reason + label, number, refs
             continue
 
-        same_kind = a["variant"] == b["variant"] and "comparison_rate" not in pair
-        if same_kind and marked:
+        same_rate = "comparison_rate" not in pair
+        if same_rate and marked:
             # Keep a list per flagged clip instead of rescanning all pairs
             # for every marker. A derivative cannot stand in for a DV capture.
             for here, other in (("a", "b"), ("b", "a")):
@@ -124,7 +128,7 @@ def _candidates(report, clips, limit):
                         and Fraction(clip["rate"]) == Fraction(peer["rate"])):
                     peers[pair[here]].append((number, here, other))
 
-        comparable = same_kind and pair.get("same_video_format", True)
+        comparable = same_rate and pair.get("same_video_format", True)
         # Compression and deinterlacing alone can change every pixel hash.
         runs = nsmallest(limit, changes(pair, comparable), key=lambda r: (r[1]-r[0], not r[2]))
         if not runs:
@@ -247,7 +251,7 @@ def _preview(preview, files=None):
     elif "Pixel hash" in reason:
         reason = "Pixels differ · check the full recording"
     elif "Visual difference" in reason:
-        reason = "Different frames · estimated alignment"
+        reason = "Possible picture change · alignment is estimated"
     parts = ['<div class="sample"><div class="views">']
     for i,v in enumerate(views):
         path = _escape(v["path"])
@@ -264,12 +268,28 @@ def _preview(preview, files=None):
     return "".join(parts)
 
 
-def _path(file):
+def _stills(samples, files=None):
+    text = []
+    text.append('<div class="compare">')
+    text.extend(_preview(sample,files) for sample in samples)
+    text.append('<div class="tools interactive">')
+    if len(samples)>1:
+        text.append('<button class="back-frame" aria-label="Previous sample">‹</button>'
+                    f'<span class="frame-count">1 / {len(samples)}</span>'
+                    '<button class="next-frame" aria-label="Next sample">›</button>')
+    text.append('<button class="highlight" aria-pressed="false">Highlight changes</button>'
+                '<button class="enlarge" aria-pressed="false">Enlarge</button></div>'
+                '<small class="explain" role="status"></small></div>')
+    return "".join(text)
+
+
+def _path(file, clip):
     tag = file["tag"]
     indicator = f'<span class="tag {tag}">Finder · {tag}</span>' if tag else ""
     when = f'<small>{_escape(file["cue"])}</small>' if file["cue"] else ""
     note = f'<small class="issue">{_escape(file["note"])}</small>' if file["note"] else ""
-    return (f'<div class="file"><div><b>{_escape(file["role"])}</b>{indicator}'
+    length = " · " + _time(clip["duration"]) if clip.get("duration") else ""
+    return (f'<div class="file"><div><b>{_escape(file["role"])}</b>{length}{indicator}'
             '<button type="button" class="copy interactive">Copy path</button></div>'
             f'<code class="location">{_escape(file["path"])}</code>{when}{note}</div>')
 
@@ -288,7 +308,7 @@ def _playback(entry):
 
 
 def _identical(report,clips):
-    pairs = [p for p in report["pairs"] if p["type"] == "byte-identical"]
+    pairs = [p for p in report["pairs"] if p["type"] == "byte-identical" and eligible(p,clips)]
     if not pairs:
         return ""
     rows = []
@@ -302,75 +322,92 @@ def _identical(report,clips):
             + _table(["A · Full path","B · Full path","SHA-256"],rows) + '</details>')
 
 
-def _question(item, index, previews, motion=None, pair=None, clips=None):
+def _question(item, index, previews, motion=None, pair=None, clips=None, report_path=None):
     samples = item["samples"]
     number = item["pair"]
     flags = ' · Check Finder tag' if item['warning'] and 'Finder' not in item['label'] else ''
     link = (f'<a href="#pair-{int(number)}">See evidence</a>' if number is not None
             else '<a href="#audio">See audio matches</a>' if item["label"] == "Shared sound"
             else '<a href="#integrity">See file checks</a>')
-    identity = [item["suggestion"], item["files"], number, item["kind"], item["reason"]]
+    identity = [item["suggestion"], item["alternative"], item["group"], item["files"], number, item["kind"], item["reason"]]
     key = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
     playback = motion and motion.get("samples")
     title, reason = item["title"], item["reason"]
-    if playback and item["label"] == "Picture difference" and "frames differ" in reason:
-        first, _, rest = reason.partition(". ")
-        if "frames differ" in first:
-            title, reason = first + ".", rest
-    elif playback and len(playback[0]["tracks"]) >= 2 and item["label"] == "Check sound":
-        title = "Compare the sound in A and B."
-        reason = "Play A then B to hear the same interval twice. The lower waveform is B."
-    text = [f'<article class="question kind-{item["kind"]}" id="item-{index}" data-key="{key}">',
-            f'<header><strong class="category">{_escape(item["label"]+flags)}</strong>{link}</header>',
+    text = [f'<article class="question kind-{item["kind"]}" id="item-{index}" data-key="{key}" '
+            f'data-alternative="{_escape(item["alternative"])}">',
+            f'<header><strong class="category">{_escape(item["group"]+" · "+item["label"]+flags)}</strong>{link}</header>',
             f'<h2>{_escape(title)}</h2><p class="why">{_escape(reason)}</p>']
     if motion:
         text.append(_playback(motion))
-        if not playback and len(item["files"]) == 2:
-            text.append('<div class="bounds">')
-            for side,file in zip("AB",item["files"]):
-                clip = clips[file["path"]]
-                limit = (f'Recording ends here · {_time(clip["duration"])} · last frame {clip["frames"]-1:,}'
-                         if clip["frames"] else 'End unknown')
-                text.append(f'<p>{side} · {limit}</p>')
-            text.append('</div>')
+    if not playback:
+        if len(item["files"]) == 1:
+            if not samples:
+                text.append('<p class="notice">One file to inspect. There’s no second recording to play alongside it.</p>')
+        elif pair and pair["type"] == "byte-identical":
+            if not motion:
+                text.append('<p class="notice">Every byte matches. Playback is unnecessary.</p>')
+        elif not pair:
+            if not motion:
+                text.append('<p class="notice">The pictures could not be aligned. Compare the recordings separately.</p>')
+        else:
+            if not motion:
+                tip = "Stills only. No playback was saved." if samples else "No paired preview saved. Compare the files below."
+                text.append(f'<p class="notice">{tip}</p>')
+            if report_path and "comparison_rate" not in pair:
+                command = f"./tapeshift.sh review {shlex.quote(str(report_path.absolute()))} --av-previews --choose --item {index+1} --open"
+                text.append('<details class="retry"><summary>Try creating playback on your Mac</summary>'
+                            '<p>Connect the archive. From your TapeShift folder, run this command and choose '
+                            'the folder containing both clips. Only this item is requested. Unsafe timing or unreadable '
+                            'files can still prevent playback.</p><code>'+_escape(command)+'</code></details>')
     if samples:
         if playback:
-            text.append('<details><summary>Inspect saved still frames</summary>')
-        text.append('<div class="compare">')
-        text.extend(_preview(previews[i],item["files"]) for i in samples)
-        text.append('<div class="tools interactive">')
-        if len(samples)>1:
-            text.append('<button class="back-frame" aria-label="Previous sample">‹</button>'
-                        f'<span class="frame-count">1 / {len(samples)}</span>'
-                        '<button class="next-frame" aria-label="Next sample">›</button>')
-        text.append('<button class="highlight" aria-pressed="false">Highlight changes</button>'
-                    '<button class="enlarge" aria-pressed="false">Enlarge</button></div>'
-                    '<small class="explain" role="status"></small></div>')
+            exact = any(m.get("stills") for m in playback)
+            opened = " open" if item["label"] == "Picture difference" and not exact else ""
+            text.append(f'<details{opened}><summary>Inspect stills and highlight changes</summary>')
+        text.append(_stills([previews[i] for i in samples],item["files"]))
         if playback:
             text.append('</details>')
-    elif (not motion and item["kind"] != "copy" and len(item["files"]) > 1
-          and "sound" not in item["label"].lower() and "Finder" not in item["label"]):
-        text.append('<p class="notice">No paired preview saved. Open the files below to compare them.</p>')
-    text.append('<div class="paths">' + "".join(_path(f) for f in item["files"]) + '</div>')
+    files = item["files"]
+    if playback and playback[0]["kind"] == "Sound block":
+        sample = playback[0]
+        marker = next((t["pcm"] for t in sample["tracks"] if t.get("pcm")), None)
+        if marker:
+            # A player cue is more precise than the scanner's one-second blocks.
+            # Keep this display detail out of the stable decision identity.
+            files = [dict(f, cue=f'First audio change in preview · {start/sample["rate"]+marker["first"]:.3f} s')
+                     for start,f in zip(sample["starts"],files)]
+    text.append('<div class="paths">' + "".join(_path(f,clips[f["path"]]) for f in files) + '</div>')
     if pair:
         if pair["type"] == "byte-identical":
             text.append('<p>SHA-256 · <code>'+_escape(clips[pair["a"]].get("sha256","Unavailable"))+'</code></p>')
-        elif motion:
+        else:
             text.append('<details class="ranges"><summary>Full recordings and detected intervals</summary>'
                         '<p>Teal shows aligned runs, orange marks differences or warnings, gray is uncertain '
                         'and the blue outline shows sampled coverage. See evidence for exact ranges.</p>'
-                        + _timeline(pair,clips,motion.get("samples",[]),item["files"]) + link + '</details>')
+                        + _timeline(pair,clips,(motion or {}).get("samples",[]),item["files"]) + link + '</details>')
     text.append(f'<div class="decision"><strong>Suggestion</strong> <span class="suggestion">'
                 f'{_escape(item["suggestion"])}</span></div></article>')
     return "".join(text)
 
 
-_UP = ('<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" '
-       'stroke-width="1.9" stroke-linejoin="round" aria-hidden="true"><path d="M7 10V21H3V10Z'
-       'M7 10C10 8 11 5 12 2C15 2 16 4 14 9H20Q22 9 21 12L19 19Q18 21 16 21H7"/></svg>')
+def _exports(report):
+    from tapeshift_guide import export_checks
+    checks = export_checks(report)
+    if not checks:
+        return ""
+    rows = []
+    for path,title,reason,*sources in checks:
+        names = f'<code class="location">{_escape(path)}</code>'
+        for source in sources:
+            names += f'Possible original <code class="location">{_escape(source)}</code>'
+        rows.append(f'<li><b>{_escape(title)}</b> · {_escape(reason)}{names}</li>')
+    count = "1 warning" if len(rows)==1 else f"{len(rows)} warnings"
+    return (f'<details class="help exports"><summary>Export checks · {count}</summary>'
+            '<p>These links help you check how an export was made. Both the source and the export belong in the archive.</p>'
+            '<ul>' + "".join(rows) + '</ul><a href="#provenance">See provenance</a></details>')
 
 
-def _guide(report, items, saved, motion=None):
+def _guide(report, items, saved, motion=None, report_path=None):
     total = len(items)
     copies = sum(it["kind"]=="copy" for it in items)
     keep = total - copies
@@ -395,6 +432,8 @@ def _guide(report, items, saved, motion=None):
         out.append('<p class="saved">Keep all original captures and their sidecar files, even when copies match.</p>')
     clips = {c["path"]:c for c in report["clips"]}
     copies_panel = _identical(report,clips)
+    out.append(_exports(report))
+    playable = sum(bool(e.get("samples")) for e in (motion or {}).values())
     if not total:
         out.append(copies_panel)
         message = ("No supported recordings were found. Check the folders you selected." if not count else
@@ -406,24 +445,25 @@ def _guide(report, items, saved, motion=None):
         counts.append(f'{keep} to check')
     if copies:
         counts.append(f'{copies} possible duplicate{"s" if copies != 1 else ""}')
+    if playable:
+        counts.append(f'{playable} with playback')
     out.extend([f'<h1>{title}</h1><div class="work"><span>{" · ".join(counts)}</span>'
                 '<strong id="progress" aria-live="polite"></strong></div>',
                 f'<progress class="interactive" id="bar" value="0" max="{total}"></progress>',
                 '<noscript>Read the suggestions below. Enable JavaScript to record decisions offline.</noscript>',
                 '<div id="deck">'])
-    if motion:
+    if playable:
         out.append(_PLAYER)
     for i,it in enumerate(items):
         pair = report["pairs"][it["pair"]] if it["pair"] is not None else None
-        out.append(_question(it,i,previews,(motion or {}).get(i),pair,clips))
+        out.append(_question(it,i,previews,(motion or {}).get(i),pair,clips,report_path))
     out.append('</div><section id="finish" hidden tabindex="-1"><h2>Review complete</h2>'
                '<p id="results"></p><p id="followup"></p><button id="again">Review choices</button>'
                '<details><summary>View decisions and full paths</summary><ol id="checklist"></ol></details></section>')
     out.append('<div class="interactive" id="controls"><div class="votes"><strong id="advice"></strong>'
-               f'<button id="agree">{_UP}<span>Agree</span></button>'
-               f'<button id="disagree">{_UP}Disagree</button>'
+               '<button id="primary"></button><button id="secondary"></button>'
                '<button id="later">Decide later</button></div>'
-               '<p id="hint">Record your choice and go to the next item. No files or Finder tags change.</p>'
+               '<p id="hint">Your choice saves a note and advances to the next item. No files or Finder tags change.</p>'
                '<div class="pager"><button id="prev">‹ Back</button>'
                '<label for="jump" class="sr-only">Go to a review item</label>'
                '<select id="jump"></select><button id="next">Next ›</button>'
@@ -434,7 +474,7 @@ def _guide(report, items, saved, motion=None):
                '<span id="status" role="status">Save a copy to continue later.</span></div></div>'
                '<p class="safety">Keep originals and sidecars. Check full-resolution footage and sound before cleanup.</p>')
     out.append(copies_panel)
-    if motion:
+    if playable:
         out.append('<details class="help"><summary>How playback works</summary>'
                    '<p>Each compressed movie keeps both pictures on one clock. Use the arrow keys to step, '
                    'Space to play, or drag the timeline. The first play includes the lead-in. '
@@ -469,7 +509,7 @@ details:target{outline:2px solid #14786f}
 
 _PLAYER = Path(__file__).with_name("player.html").read_text(encoding="utf-8")
 _SCRIPT = "\n".join(Path(__file__).with_name(name).read_text(encoding="utf-8")
-                    for name in ("player.js", "review.js"))
+                    for name in ("player.js", "review-difference.js", "review.js"))
 
 _STYLE += """
 .stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:.6rem}
@@ -486,7 +526,8 @@ button{font:inherit;color:inherit;border:none;background:none;padding:0;cursor:p
 """
 
 
-_STYLE += Path(__file__).with_name("review.css").read_text(encoding="utf-8")
+_STYLE += "".join(Path(__file__).with_name(name).read_text(encoding="utf-8")
+                  for name in ("review.css", "review-difference.css"))
 
 
 def _summary(report):
@@ -575,14 +616,16 @@ def _timeline(p,clips,samples=(),files=()):
     return "".join(rows)
 
 
-def report_html(report, saved=False, motion=None):
+def report_html(report, saved=False, motion=None, report_path=None):
     """Render escaped local HTML. Only prepared playback assets live beside the page."""
     from tapeshift_guide import questions
     from tapeshift_paths import absolute_report
     payload = {k:v for k,v in report.items() if k != "previews"}
     digest = hashlib.sha256(json.dumps(payload,sort_keys=True,separators=(",",":")).encode()).hexdigest()
-    report = absolute_report(report)
+    report = review_scope(absolute_report(report))
     clips, pairs, candidates = report["clips"], report["pairs"], report["candidates"]
+    lookup = {c["path"]:c for c in clips}
+    pair_count = sum(eligible(p,lookup) for p in pairs)
     items = questions(report) if "summary" in report else []
     signature = base64.b64encode(hashlib.sha256(_SCRIPT.encode()).digest()).decode()
     out = ['<!doctype html><html lang="en"><head><meta charset="utf-8">'
@@ -593,11 +636,11 @@ def report_html(report, saved=False, motion=None):
            f'<meta name="generator" content="TapeShift {VERSION}">'
            f'<meta name="tapeshift-report" content="{digest}">'
            f'<title>TapeShift · Recording review</title><style>{_STYLE}</style></head><body>',
-           _guide(report,items,saved,motion) if "summary" in report else "",
+           _guide(report,items,saved,motion,report_path) if "summary" in report else "",
            '<details id="technical"><summary>Full report and technical evidence</summary>',
            '<a class="return" href="#review">Back to review</a>' if "summary" in report else "",
            f'<code>{_escape(report.get("root", ""))}</code>',
-           f'<p>{len(clips)} clips · {len(pairs)} overlap findings · {len(candidates)} review candidates · '
+           f'<p>{len(clips)} clips · {pair_count} same-type overlap findings · {len(candidates)} review candidates · '
            f'{report["potential_logical_bytes"]/1e9:.2f} GB in candidate files</p>',
            '<section>Keep originals and IDX sidecars. Review differences and independently verify backups '
            'before any cleanup. A scan can miss overlaps. Logical bytes do not guarantee reclaimed space. '
@@ -624,19 +667,20 @@ def report_html(report, saved=False, motion=None):
         out.append('<h2>Frame review</h2><p>Selected differences only. Frame numbers start at zero. '
                    'Times are estimated from each file’s frame rate. Re-encoding can change pixels. '
                    'DV previews may show decoder concealment. Inspect originals at full resolution before judging damage.</p>')
-        out.extend(_preview(p) for p in other)
+        out.extend(_stills([p]) for p in other)
     out.append('<h2 id="recommendations">Review recommendations</h2>')
     if candidates:
         out.append(_table(["Candidate", "Retained file", "Evidence", "GB"],
                           [(p["candidate"], p["keeper"], p["evidence"], round(p["bytes"]/1e9, 3))
                            for p in candidates]))
     out.append(_table(["File", "Recommendation"], report["recommendations"].items()))
-    out.append('<h2 id="overlap">Overlap evidence</h2><p>Mismatch ranges start at the overlap origin '
+    out.append('<h2 id="overlap">Same-type overlap evidence</h2><p>Mismatch ranges start at the overlap origin '
                'and exclude the end frame. For 2× comparisons, each step advances two frames on the faster side. '
                'Teal marks matching runs, gray unverified intervals, orange estimated DV issue positions. '
                'Approximate matches require review. Expand for zero-based ranges.</p>')
-    lookup = {c["path"]:c for c in clips}
     for i, p in enumerate(pairs):
+        if not eligible(p,lookup):
+            continue
         evidence = ("Sampled at alternate frames" if "comparison_rate" in p else
                     f'{p["exact_frames"]}/{p["frames"]} exact frames')
         status = "Verified overlap" if p["verified"] else "Review required"
@@ -657,7 +701,7 @@ def report_html(report, saved=False, motion=None):
                                'class="entry"'))
         if clip.get("dv") and clip["dv"].get("status") != "not_applicable":
             out.append(_detail(f'DV analysis · {clip["path"]}', clip["dv"]))
-    out.append('<h2 id="provenance">Provenance and IDX</h2>')
+    out.append('<h2 id="provenance">Provenance and IDX</h2><p>Source-to-export links verify origin and length. They never count as duplicates.</p>')
     for clip in clips:
         m = clip.get("manifest")
         if m:

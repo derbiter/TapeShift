@@ -158,7 +158,7 @@ function makePlayer() {
   };
   function rail() {
     const s = current, canvas = id('waves'), ranges = id('ranges');
-    ranges.replaceChildren();
+    ranges.textContent = '';
     const pcm = channel(0)?.pcm;
     const exact = pcm && s.kind === 'Sound block';
     const spans = exact ? [[pcm.first*s.rate,pcm.end*s.rate]] : s.marks;
@@ -218,12 +218,18 @@ function makePlayer() {
     const context = union(group.map(x => [x.starts[0],x.starts[0]+x.frames]))-shown;
     const missing = s.total-shown;
     const seconds = n => Number((n/s.rate).toFixed(3));
-    let text = s.kind+' · '+seconds(s.frames)+' s excerpt. Across this selection, ';
-    if (s.total <= 5) text += shown+' of '+s.total+' marked frame'+(s.total === 1 ? '' : 's')+' shown.';
-    else text += seconds(shown)+' of '+seconds(s.total)+' flagged seconds shown.';
-    if (missing) text += ' '+seconds(missing)+' s omitted.';
-    text += ' '+seconds(context)+' s of context.';
+    let text = s.kind+' · '+seconds(s.frames)+' s excerpt. ';
+    if (!s.total) {
+      text += 'Only the aligned section is shown. Check each original recording for material outside it.';
+    } else {
+      text += 'Across this selection, ';
+      if (s.total <= 5) text += shown+' of '+s.total+' marked frame'+(s.total === 1 ? '' : 's')+' shown.';
+      else text += seconds(shown)+' of '+seconds(s.total)+' flagged seconds shown.';
+      if (missing) text += ' '+seconds(missing)+' s omitted.';
+      text += ' '+seconds(context)+' s of context.';
+    }
     if (s.kind === 'Sound block') text += ' Scan blocks are approximate. Orange shows the first to last PCM change when available.';
+    if (s.kind === 'Sound tail') text += ' Orange marks frames where sound may end early. Check the timing notes for each track.';
     if (s.kind.startsWith('DV')) text += ' Estimated alignment. Damage may be concealed.';
     if (s.concealed) text += ' Decoder concealment reported.';
     if (!s.tracks.length) text += ' No playable audio.';
@@ -275,7 +281,7 @@ function makePlayer() {
   function stills() {
     const list = current.stills;
     id('exact').hidden = !list.length;
-    id('exact').open = false;
+    id('exact').open = list.length > 0 && ['Picture','DV picture marker'].includes(current.kind);
     if (!list.length) return;
     function display(n) {
       const {frame:offset,images} = list[n];
@@ -299,12 +305,13 @@ function makePlayer() {
     Array.from(tabs.children).forEach((el,i) => pressed(el,i === index));
     const indices = Array.from(new Set(s.tracks.map(t => t.track))).sort();
     const menu = id('audioTrack');
-    menu.replaceChildren(...indices.map(i => new Option('Track '+(i+1),String(i))));
+    menu.textContent = '';
+    indices.forEach(i => menu.add(new Option('Track '+(i+1),String(i))));
     menu.hidden = indices.length < 2;
     track = indices.find(i => s.tracks.some(t => t.track === i && t.pcm)) ?? indices[0] ?? 0;
     menu.value = String(track);
     const pcm = channel(0)?.pcm;
-    showWaves = s.kind === 'Sound block' || s.kind === 'DV audio marker' || !!pcm;
+    showWaves = s.kind.startsWith('Sound') || s.kind === 'DV audio marker' || !!pcm;
     if (s.kind === 'Sound block' && pcm && s.label === 'Change') s.cue = Math.floor(pcm.first*s.rate);
     id('cue').textContent = s.label === 'Change' ? 'Go to change' : 'Go to '+s.label.toLowerCase();
     seekbar.max = s.frames-1;
@@ -320,7 +327,7 @@ function makePlayer() {
     if (!slot) return;
     slot.appendChild(player);
     samples = Array.from(card.querySelectorAll('template.excerpt'), source => JSON.parse(source.dataset.info));
-    tabs.replaceChildren();
+    tabs.textContent = '';
     tabs.hidden = samples.length < 2;
     samples.forEach((s,i) => {
       const button = document.createElement('button');

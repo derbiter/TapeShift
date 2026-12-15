@@ -2,6 +2,30 @@
 from collections import defaultdict
 from fractions import Fraction
 
+from tapeshift_groups import eligible, review_scope
+
+
+def export_checks(report):
+    """Informational provenance warnings never become A/B decisions."""
+    clips = {c["path"]: c for c in report["clips"]}
+    checks = []
+    for row in report["provenance"]:
+        if row.get("missing_expected_variants"):
+            missing = ", ".join(row["missing_expected_variants"])
+            checks.append((row["source"], "Unconfirmed exports", missing + ". Check other folders before exporting again."))
+        name = row.get("derivative")
+        if not name:
+            continue
+        sources = row.get("candidates", [])
+        if row.get("status") in ("possible truncated derivative", "derivative longer than source"):
+            delta = row.get("source_minus_output_seconds")
+            reason = (f'{abs(delta):.2f} seconds {"shorter" if delta>0 else "longer"}.' if delta else
+                      "The lengths differ.")
+            checks.append((name, "Check the ending", reason + " Confirm any intentional trim.", *sources))
+        if len(sources) == 1 and clips[sources[0]]["issues"]:
+            checks.append((name, "Check the original", "The possible original has warnings. Exports may share the damage.", sources[0]))
+    return checks
+
 
 def _picture(pair):
     """Count compared frames, never infer that a visual match proves identity."""
@@ -24,13 +48,39 @@ def _picture(pair):
     return "A match covers some footage. Full picture and sound coverage is still uncertain."
 
 
-def _sound(pair):
+def _sound(pair, clips):
     audio = pair.get("audio", {})
     if audio.get("status") == "PCM mismatch or incomplete":
         if any(t.get("whole_track_match") for t in audio.get("tracks", [])):
             return "The sound may be shifted against the picture. Check playback in sync."
-        return "Sound differs or ends early in the aligned section. Listen to both recordings."
+        for i,t in enumerate(audio.get("tracks", [])):
+            if t.get("mismatch_seconds_relative"):
+                channels = t.get("differing_channels", [])
+                where = " on " + ", ".join(f"channel {ch+1}" for ch in channels) if channels else ""
+                track = f" on track {i+1}" if len(audio["tracks"])>1 else ""
+                return f"Audio samples differ{track}{where}. Listen to A then B at the marked times. A small change may be hard to hear."
+            if t.get("exact") is False and "comparison_rate" not in pair:
+                tails = []
+                for side in "ab":
+                    clip = clips[pair[side]]
+                    if i >= len(clip.get("audio", [])) or not clip.get("rate"):
+                        continue
+                    track = clip["audio"][i]
+                    rate, sr = Fraction(clip["rate"]), track.get("rate")
+                    if rate > 0 and sr and "samples" in track and side+"_start_sample" in t:
+                        left = track["samples"] - t[side+"_start_sample"]
+                        short = round(pair["frames"]*sr/rate) - left
+                        if short > 1:
+                            tails.append(f"{side.upper()} ends {1000*short/sr:.2f} ms early")
+                if tails:
+                    return "Audio in " + " and ".join(tails) + " relative to the aligned picture. Listen at the end of the overlap."
+        return "Audio coverage is incomplete. Listen to the end of both recordings."
     if audio.get("status") not in ("exact PCM", "identical file bytes"):
+        if all(clips[pair[side]].get("audio") == [] for side in "ab"):
+            return "Neither file has a readable audio track. Check whether sound was expected."
+        for side in "ab":
+            if clips[pair[side]].get("audio") == []:
+                return f"{side.upper()} has no readable audio track. Check whether sound was expected."
         return "The sound could not be fully compared. Listen to both recordings."
     return ""
 
@@ -76,18 +126,19 @@ def _cue(pair, side, clip):
         if t.get("mismatch_seconds_relative"):
             offset = t["mismatch_seconds_relative"][0][0]
             seconds = pair.get(side+"_seconds", [0])[0] + offset
-            return f"Listen near {seconds:.2f} seconds"
+            return f"First flagged audio block · {seconds:.2f} seconds"
     return ""
 
 
 def questions(report):
     """One suggestion per actionable finding. Keep ordinary inventory in the appendix."""
+    report = review_scope(report)
     clips = {c["path"]: c for c in report["clips"]}
     pairs = report["pairs"]
     tags = {r["path"]: r for r in report.get("finder", {}).get("rows", [])}
     flagged = {n for n,t in tags.items() if t["outcome"] == "warning" or
                (t["status"] == "red" and t["outcome"] != "agreement")}
-    pair_index = {frozenset((p["a"],p["b"])): i for i,p in enumerate(pairs)}
+    pair_index = {frozenset((p["a"],p["b"])): i for i,p in enumerate(pairs) if eligible(p,clips)}
     images = defaultdict(list)
     for i,s in enumerate(report.get("previews", [])):
         key = s["pair"] if s["pair"] is not None else s["views"][0]["path"]
@@ -96,11 +147,6 @@ def questions(report):
     cards, addressed, used_pairs = [], set(), set()
     duration_flags = {row["derivative"] for row in report["provenance"] if row.get("status") in
                       ("possible truncated derivative", "derivative longer than source")}
-    damaged_sources = {}
-    for row in report["provenance"]:
-        sources = row.get("candidates", [])
-        if len(sources) == 1 and clips[sources[0]]["issues"]:
-            damaged_sources[row["derivative"]] = sources[0]
 
     def add(kind, label, title, reason, names, index=None, roles=None, suggestion=None):
         samples = images.get(index, []) if index is not None else images.get(names[0], [])
@@ -121,17 +167,20 @@ def questions(report):
             note = _issue(c) if c["issues"] else ""
             if note == reason:
                 note = ""
-            if n in damaged_sources:
-                note += " Check the possible original for damage. " + damaged_sources[n]
             files.append(dict(path=n, role=roles[k] if roles else ("Clip " + "AB"[k] if len(names)==2 else "Recording"),
                               tag=color if color in ("red","yellow","conflict") else "", cue=cue,
                               note=note.strip()))
         # Presentation assets can be missing or added later. Keep the same
         # questions, order and decision IDs for the same comparison evidence.
         priority = (not risk, kind=="copy", kind!="damage")
-        cards.append(dict(kind=kind, label=label, title=title, reason=reason, files=files,
-                          pair=index, samples=samples, priority=priority,
-                          warning=risk, suggestion=suggestion or ("Keep both" if len(names)==2 else "Keep this file")))
+        variant = clips[names[0]]["variant"]
+        group = {"source": "Originals · protected", "interlaced": "Interlaced renders",
+                 "deinterlaced": "Deinterlaced renders", "proxy": "Proxies"}.get(variant,"Other renders")
+        keep = ("Keep this file" if len(names)==1 else
+                "Keep both originals" if variant=="source" else "Keep both")
+        cards.append(dict(kind=kind, group=group, label=label, title=title, reason=reason, files=files,
+                          pair=index, samples=samples, priority=priority, warning=risk,
+                          suggestion=suggestion or keep, alternative=keep if suggestion else "Flag for inspection"))
 
     covered = set()
     if not incomplete:
@@ -139,44 +188,26 @@ def questions(report):
             names = [item["candidate"],item["keeper"]]
             idx = pair_index.get(frozenset(names))
             a,b = (clips[n] for n in names)
-            if idx is None or a["variant"] != b["variant"] or not pairs[idx]["verified"]:
+            if idx is None or not pairs[idx]["verified"] or a["variant"] == "source":
                 continue
             if flagged.intersection(names):
                 add("compare", "Check Finder tags", "Keep both until you check the tags.",
                     "The scan found matching footage, but your tags suggest a different choice. Check which copy your edit uses.",
                     names, idx)
                 continue
-            if (a["variant"] == "source" or a["issues"] or b["issues"]
-                    or any(n in duration_flags or n in damaged_sources for n in names)):
+            if a["issues"] or b["issues"] or duration_flags.intersection(names):
                 continue
             covered.add(names[0])
             exact = item["evidence"] == "byte-identical"
             title = "These files are identical." if exact else "Export B covers export A."
-            reason = ("Every byte matches. Check which file your edit uses and verify your backup."
+            reason = ("Every byte matches. Flag A for later review if B is the copy you use. Otherwise keep both."
                       if exact else "All checked frames and audio samples in A are in B. Check metadata and editing projects too.")
             add("copy", "Exact copy" if exact else "Covered export", title, reason, names, idx,
                 ["A · Duplicate candidate" if exact else "A · Covered export", "B · Keep this copy"],
                 "Flag A as a duplicate" if exact else "Flag A as covered")
 
-    for row in report["provenance"]:
-        if row.get("missing_expected_variants"):
-            missing = ", ".join(row["missing_expected_variants"])
-            add("damage", "Check exports", "Keep the original.",
-                f"Couldn’t confirm these expected exports in the folders scanned — {missing}. Check other folders before exporting again.",
-                [row["source"]])
-        if row.get("derivative") not in duration_flags:
-            continue
-        name = row["derivative"]
-        others = row.get("candidates", [])
-        names = [name] + (others if len(others)==1 else [])
-        idx = pair_index.get(frozenset(names))
-        delta = abs(row.get("source_minus_output_seconds",0))
-        add("damage", "Check duration", "Check the end of this export.",
-            f"The lengths differ by {delta:.2f} seconds. Confirm whether a trim was intentional.",
-            names, idx, ["A · Export","B · Possible original"])
-
     for i,p in enumerate(pairs):
-        if i in used_pairs or not p.get("recovery_review"):
+        if i in used_pairs or not eligible(p,clips) or not p.get("recovery_review"):
             continue
         names = [p["a"],p["b"]]
         if all(clips[n]["variant"]=="source" for n in names):
@@ -189,11 +220,17 @@ def questions(report):
     choices = []
     for i,p in enumerate(pairs):
         a,b=p["a"],p["b"]
-        if i in used_pairs or clips[a]["variant"] != clips[b]["variant"] or a in covered or b in covered:
+        if i in used_pairs or not eligible(p,clips) or a in covered or b in covered:
             continue
-        if p.get("verified") and p["type"] != "partial overlap":
-            continue
-        if p["type"] == "byte-identical":
+        if p["type"] == "byte-identical" or (p.get("verified") and p["type"] != "partial overlap"):
+            if clips[a]["variant"] == "source":
+                finding = ("Every byte matches." if p["type"] == "byte-identical" else
+                           "The checked picture and sound match throughout the overlap.")
+                add("compare","Matching captures","Both originals are protected.",
+                    finding + " Keep the original captures and their sidecars together.",[a,b],i)
+            elif duration_flags.intersection((a,b)):
+                add("compare","Check the ending","Check these exports before relying on them.",
+                    "The exports match within the overlap. See Export checks for a possible length problem.", [a,b],i)
             continue
         choices.append(((-p.get("exact_frames",0), -p["frames"]), i))
     for _,i in sorted(choices):
@@ -203,12 +240,20 @@ def questions(report):
             continue
         issue = next((clips[n] for n in names if clips[n]["issues"]),None)
         changed = p.get("mismatch_frames") or p.get("perceptual_mismatch_frames")
-        sound = _sound(p)
-        reason = _picture(p) if changed or not sound else ""
+        sound = _sound(p,clips)
+        reason = _picture(p) if changed or not sound or p["type"] == "multiple matching regions" else ""
+        if changed and p.get("perceptual_mismatch_frames") == [] and p.get("same_video_format"):
+            reason += " The pictures look similar in the scan. A pixel change alone doesn’t prove damage."
         if sound:
+            if not reason and p.get("exact_frames") == p.get("frames") and p.get("frames"):
+                reason = "The aligned pictures match."
             reason = (reason + " " + sound).strip()
         label = "Picture difference" if changed else "Check sound" if sound else "Shared footage"
-        add("damage" if issue else "compare",label,"Keep both clips for now.",reason,names,i)
+        title = ("Check the gaps between matches." if p["type"] == "multiple matching regions" else
+                 "Compare the marked frames." if changed else
+                 "Check the audio tracks." if "no readable audio" in sound or "Neither file" in sound else
+                 "Compare the sound in A and B." if sound else "Both clips may contain unique footage.")
+        add("damage" if issue else "compare",label,title,reason,names,i)
 
     # Sound alone never establishes which pictures are covered. Leave silent
     # tracks and approximate audio hints in the detailed evidence.
@@ -230,9 +275,6 @@ def questions(report):
         elif name in flagged:
             add("compare","Check Finder tag","Keep this recording.",
                 "The tag and the scan don’t give a clear choice. Check the other copies before changing anything.",[name])
-        elif name in damaged_sources:
-            add("damage","Check original","Keep this export.",
-                "Its possible original has scan warnings. Check both before relying on either copy.",[name])
 
     return sorted(cards, key=lambda c:c["priority"])
 
@@ -244,7 +286,9 @@ def brief(report):
     if not report["clips"]:
         return "No recordings found. Check the selected folders."
     items = questions(report)
+    count = len(export_checks(report))
+    checks = f" See Export checks for {count} warning{'s' if count != 1 else ''}." if count else ""
     if not items:
-        return "Keep your recordings. No duplicate exports to confirm. A scan can miss matches."
-    return (f"{len(items)} suggestion{'s' if len(items) != 1 else ''}. Open the HTML report and "
-            "choose Agree, Disagree or Decide later. Save review records your choices. No files change.")
+        return "Keep your recordings. No duplicate exports to confirm. A scan can miss matches." + checks
+    return (f"{len(items)} suggestion{'s' if len(items) != 1 else ''}. Open the HTML report to record what to keep or "
+            "flag for review. Choose Decide later if unsure. No files change." + checks)

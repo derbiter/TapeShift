@@ -2,10 +2,11 @@ import base64
 from copy import deepcopy
 import hashlib
 from html import escape
+from pathlib import Path
 import re
 import unittest
 
-from tapeshift_guide import brief, questions
+from tapeshift_guide import brief, questions, export_checks
 from tapeshift_qc import report_html
 from tapeshift_review import summary
 
@@ -56,6 +57,33 @@ class GuideTests(unittest.TestCase):
         self.assertEqual(item["suggestion"], "Flag A as covered")
         self.assertNotIn("identical", item["title"])
 
+    def test_actions_and_retry_are_specific_to_the_card(self):
+        data = scan()
+        page = report_html(data, saved=True, report_path=Path("/Reports/Test & Copy/report.json"))
+        self.assertIn("Flag A as a duplicate", page)
+        self.assertIn('data-alternative="Keep both"', page)
+        self.assertIn('data-alternative="Flag for inspection"', page)
+        self.assertIn("Test &amp; Copy/report.json", page)
+        self.assertIn("--choose --item 1 --open", page)
+        self.assertNotIn("--choose --item 2", page)
+        self.assertNotIn('id="agree"', page)
+        self.assertNotIn('id="disagree"', page)
+        self.assertIn("tapeshift.review/2", page)
+
+    def test_a_sound_tail_names_the_file_and_duration(self):
+        data = scan()
+        pair = data["pairs"][1]
+        pair.update(mismatch_frames=[], frames=50, exact_frames=50, audio=dict(
+            status="PCM mismatch or incomplete", tracks=[dict(a_start_sample=0, b_start_sample=96000,
+                   samples=94409, exact=False, mismatch_seconds_relative=[])]))
+        data["clips"][1]["audio"] = [dict(rate=48000, samples=94409)]
+        data["clips"][2]["audio"] = [dict(rate=48000, samples=192000)]
+        reason = questions(data)[0]["reason"]
+        self.assertIn("A ends 33.15 ms early",reason)
+        self.assertIn("aligned pictures match",reason)
+        pair["audio"]["tracks"][0].update(mismatch_seconds_relative=[[1,2]],differing_channels=[1])
+        self.assertIn("channel 2", questions(data)[0]["reason"])
+
     def test_originals_and_separate_variants_protected(self):
         for variant in ["source", "interlaced"]:
             data = scan()
@@ -80,7 +108,7 @@ class GuideTests(unittest.TestCase):
         data["provenance"] = [dict(derivative=a, status="possible truncated derivative",
                                    source_minus_output_seconds=3.2)]
         cards = questions(data)
-        self.assertIn("3.20 seconds", cards[0]["reason"])
+        self.assertIn("3.20 seconds", export_checks(data)[0][2])
         self.assertFalse(any(q["kind"] == "copy" for q in cards))
 
     def test_red_flag_ranks_first_and_shows_both_issues(self):
@@ -102,8 +130,10 @@ class GuideTests(unittest.TestCase):
         data["provenance"] = [dict(derivative=c["path"], candidates=[a["path"]], status="content overlap only"),
                               dict(source=a["path"], missing_expected_variants=["proxy"], status="source inventory")]
         cards = questions(data)
-        self.assertTrue(any("proxy" in card["reason"] for card in cards))
-        self.assertTrue(any(a["path"] in f["note"] for card in cards for f in card["files"]))
+        self.assertIn("proxy", export_checks(data)[1][2])
+        self.assertIn(a["path"], export_checks(data)[0])
+        self.assertFalse(any(a["path"] in f["note"] for card in cards for f in card["files"]))
+        self.assertFalse(any("proxy" in card["reason"] for card in cards))
 
     def test_audio_only_cue_and_multiple_region_recovery(self):
         data = scan()
@@ -124,7 +154,7 @@ class GuideTests(unittest.TestCase):
     def test_no_findings_and_empty_scan(self):
         data = dict(scan(), pairs=[], candidates=[])
         self.assertIn("No duplicate exports to confirm", report_html(data))
-        self.assertNotIn('id="agree"', report_html(data))
+        self.assertNotIn('id="primary"', report_html(data))
         self.assertIn("Check the selected folders", report_html(dict(data, clips=[])))
 
     def test_independent_audio_does_not_establish_video_coverage(self):

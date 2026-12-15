@@ -70,6 +70,8 @@ def sony(report):
 
 def links(prior, report):
     """Compare saved hashes only. Prior evidence cannot affect a live recommendation."""
+    from tapeshift_groups import comparable
+
     def keys(c):
         if c.get("sha256"):
             yield "file", c["bytes"], c["sha256"]
@@ -81,11 +83,18 @@ def links(prior, report):
     index = defaultdict(list)
     for c in prior["clips"]:
         for key in keys(c):
-            index[key].append(c["path"])
+            index[key].append(c)
     result = []
     for c in report["clips"]:
         for key in keys(c):
-            for name in index[key]:
+            for old in index[key]:
+                name = old["path"]
+                if old.get("variant") and c.get("variant"):
+                    if not comparable(old,c):
+                        continue
+                elif key[0] != "file" or Path(name).suffix.lower()!=Path(c["path"]).suffix.lower():
+                    # A minimal legacy inventory cannot establish render roles.
+                    continue
                 if prior["root"] != report["root"] or name != c["path"]:
                     result.append(dict(previous=name,current=c["path"],hash_type=key[0]))
     return result
