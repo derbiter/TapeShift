@@ -16,14 +16,38 @@ Run from the TapeShift repository:
 open "$HOME/Desktop/Tape01-audit/report.html"
 ```
 
-Alternatively run `python3 tapeshift_verify.py ROOT --output NEW_DIRECTORY`.
-Use a new output directory on a healthy local disk outside the scanned tree.
-The parent directory must already exist. Use a stable read-only mount if
-possible; never run this intensive scan on an unreliable disk before imaging.
-The scanner only reads media, but some filesystems may update access times.
-It will not follow symlinks and reports skipped paths. Use a fresh report
-directory on reruns. Reports contain private paths and metadata: do not commit
-or upload them to a public repository.
+Choose a new local directory outside the scanned tree. Its parent must
+already exist. Use a stable, read-only mount when possible. Avoid simultaneous
+ingest, edits or transcoding. Image an unreliable disk before intensive scans.
+Verification skips symlinks and reports skipped paths. Some filesystems update
+access times on reads.
+
+## Resume or repeat a scan
+
+Use the same original archive and audit paths. Keep the hidden
+`.tapeshift.sqlite3` database in place. Only resume a trusted local audit.
+
+```bash
+./tapeshift.sh verify "/Volumes/Archive/Tape 01" --output "$HOME/Desktop/Tape01-audit" --resume
+```
+
+* Eligible file scans and pair comparisons are committed independently,
+  including pairs without overlap. Ctrl+C may wait for active jobs to finish.
+  Incomplete work restarts at the clip or comparison level. An abrupt shutdown
+  may leave temporary files in the audit directory.
+* Every run re-inventories the folder and reads file bytes for SHA-256.
+  A matching name, size or modification date alone cannot produce a hit.
+  Scanner or FFmpeg build changes invalidate cached analysis. Unreadable
+  clips and unresolved decoder errors are retried. Newly required PCM is
+  decoded on demand and checked against the stored digest.
+* The scanner reads manifests again and rebuilds recommendations. Open the
+  path printed at completion. If earlier reports exist, new results go into a
+  separate `run-*` directory within the original audit directory.
+* The HTML and cache may include private JPEGs, paths and metadata. JSON
+  contains evidence without images. Keep these local. To start a fresh
+  scan with no persistent cache or images, use a new output directory with
+  `--no-cache --previews 0`. This still writes both reports. Disabling previews
+  on a later run leaves existing images in previous reports and the cache.
 
 ## What it does
 
@@ -47,16 +71,15 @@ or upload them to a public repository.
   Compares aligned samples for each stream, reporting mismatching one-second
   ranges relative to the start of the overlap. Unknown timing or incompatible
   track layouts cannot corroborate a verified non-byte-identical match.
-* Reports filename-linked source candidates, associated derivatives, missing
-  interlaced/deinterlaced variants (for this archival workflow), and possible
-  derivative truncation or duration anomalies. A clip near the legacy 19:45
-  limit is flagged if its named source is longer. Current transcodes are full length by default; legacy output may have been
-  capped. Legacy outputs do not have a provenance manifest; the verifier cannot
-  reconstruct proven historical lineage.
-* Writes a standalone HTML report and machine-readable JSON, plus temporary
-  decoded PCM in the output directory while running. Scratch is removed on
-  normal exit. Keep the JSON with the HTML for detailed stream metadata and
-  hashes. The report does not include or upload video/audio samples.
+* Inspects [DV25 blocks](DV.md) for structural problems, embedded audio errors
+  and video status markers. A concealed error can be invisible in the decoded
+  image. The [visual report](QC.md) samples up to six discrepancies by default.
+  Use `--previews N` to choose 0 through 48.
+* Compares source and output hashes against [transcode records](MANIFEST.md).
+  The two expected variants are interlaced and deinterlaced. Missing variants
+  are inventory hints. A normal TapeShift master/proxy export can intentionally
+  lack an interlaced MOV. Review duration differences, especially if a legacy
+  export ends near 19:45 and its associated original continues.
 
 ## Review and keeper rules
 
@@ -82,8 +105,10 @@ In the HTML:
 - Mismatch ranges are relative to the overlap start; add the respective file's
   start frame to locate them. Pair detail includes both files' seconds ranges.
 - Exact video comparison is of decoded pixels, not encoded DV packets.
-- Provenance is inferred from names, duration and available content evidence.
-  It does not prove which command or source created an existing derivative.
+- A verified manifest confirms recorded file hashes. These records are unsigned.
+  Invalid, conflicting or unresolved records block verified coverage for the
+  affected pair. Missing records allow legacy filename and duration hints only.
+  Inferred channel layouts restrict recommendations to byte-identical files.
 
 Before any cleanup, verify the retained file and an independent backup, check
 sidecars, timecode, all metadata and NLE references, and review the report's
@@ -103,43 +128,20 @@ dropped frames, noisy captures, resampling, repeated/static scenes, and short
 overlaps can prevent correct alignment. The 2x-rate mode does not examine
 every field. Audio timing checks do not diagnose every discontinuity.
 
-The scanner hashes file bytes, then decodes video and audio together once per file.
-Use `--jobs N` to control parallel scans (default up to two). It retains fingerprints in
-memory and decoded PCM in local scratch until comparison finishes. Stereo
-48 kHz 32-bit PCM needs roughly 1.38 GB per hour of media; allow adequate space.
-Pair comparisons scale quadratically with file count; start with a small
-representative tape directory. There is currently no persistent cache, resume,
-thumbnail review, or quarantine. On interruption rerun
-with a new output directory. Synthetic tests do not establish behavior for all
-real MRC1 captures, particularly tape-level metadata and silent concealment.
+On a cache miss the scanner decodes video and audio together. Encoded DV
+analysis adds a sequential read. New previews require another decode through
+the selected frames. Use `--jobs N` to control parallel scans (default up to
+two). Fingerprints stay in memory and temporary PCM uses local scratch until
+comparisons finish. Stereo 48 kHz 32-bit PCM needs roughly 1.38 GB per hour.
+Scratch is removed on normal exit. Comparisons and cache rows can grow
+quadratically with file count. Start with a small representative tape folder.
 
-## Tests
+## Tests and field validation
 
-From the repo root:
-
-```bash
-python3 -m unittest discover -s tests -v
-bash -n tapeshift.sh
-```
-
-The test suite constructs synthetic moving video and PCM with FFmpeg, an NTSC
-DV AVI, IDX sidecar and ProRes derivatives in temporary directories. It checks
-full and contained matches, partial overlaps, a deliberately altered frame,
-different audio, a 2x-rate derivative, truncated derivative detection, unreadable
-media, keeper dependency safety, HTML escaping and source byte preservation.
-FFmpeg integration tests skip if ffmpeg or ffprobe is unavailable.
-
-Next: run on a small real card copy, review known duplicate and damaged
-captures, validate the results on macOS, and tune discovery thresholds before
-using it on a large archive.
-
-## Refactor benchmark (synthetic, Linux FFmpeg 7.1.6)
-
-On three files totaling 60 seconds of media (a 20-second NTSC DV AVI,
-byte-identical copy, and derived ProRes MOV), the prior verifier took 5.923 s,
-the single-pass verifier with `--jobs 1` took 5.044 s, and the same verifier
-with `--jobs 2` took 4.027 s. Pair evidence and keeper recommendations were
-identical across the three runs (3 pair findings, no approved review
-candidates because the conservative integrity gates remained in effect).
-This is one wall-clock measurement per configuration, not a general benchmark;
-storage, codec, CPU, cache effects and workload affect results.
+Run `python3 -m unittest discover -s tests -v` and `bash -n tapeshift.sh`.
+The tests generate disposable NTSC/PAL DV, ProRes and other small fixtures.
+They cover overlap evidence, injected DV errors, previews, interruption,
+changed content, manifests and source preservation. FFmpeg integration tests
+require FFmpeg and FFprobe. Before relying on the results, check a real card
+copy with known duplicate and damaged segments on the intended Mac and storage.
+The [transcode benchmark](BENCHMARK.md) measures local encoding separately.

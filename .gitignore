@@ -20,3 +20,15 @@ __pycache__/
 tapeshift_errors_*.log
 tapeshift_failed_files_*.txt
 tapeshift_success_files_*.txt
+
+# Private local audits, media scratch and provenance
+.tapeshift.sqlite3*
+report.html
+report.json
+TapeShift-bench-*.json
+*.mov.tapeshift.json
+*.mov.tmp
+.tapeshift-*.json.tmp
+*.pcm
+*.gray
+work-*/**.partial

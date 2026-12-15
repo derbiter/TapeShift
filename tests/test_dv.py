@@ -1,0 +1,106 @@
+"""Exercise the encoded DIF checks with disposable synthetic media only."""
+import json
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+import unittest
+
+import tapeshift_dv as dv
+
+
+NTSC = dict(codec_name="dvvideo", width=720, height=480, pix_fmt="yuv411p")
+PAL = dict(NTSC, height=576, pix_fmt="yuv420p")
+
+
+class DVChecks(unittest.TestCase):
+    def test_unavailable_and_unsupported(self):
+        self.assertEqual(dv.analyze("none", {"codec_name": "prores"})["status"], "not_applicable")
+        unsupported = dv.analyze("none", dict(NTSC, pix_fmt="yuv422p"))
+        self.assertEqual(unsupported["status"], "unsupported")
+        self.assertTrue(unsupported["issues"])
+        self.assertEqual(dv.analyze("missing.dv", NTSC)["status"], "incomplete")
+
+    def test_partial_frame_and_event_cap(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp, "short.dv")
+            path.write_bytes(b"partial")
+            self.assertEqual(dv.analyze(path, NTSC)["status"], "incomplete")
+            with path.open("wb") as file:
+                file.truncate(120000 * (dv.EVENT_LIMIT + 1))
+            report = dv.analyze(path, NTSC)
+            self.assertEqual(report["status"], "review")
+            self.assertEqual(report["counts"]["dif_structure"], dv.EVENT_LIMIT + 1)
+            self.assertEqual(len(report["events"]), dv.EVENT_LIMIT)
+            self.assertTrue(report["notes"])
+
+    @unittest.skipUnless(shutil.which("ffmpeg"), "FFmpeg required")
+    def test_encoded_markers_raw_and_wrapped(self):
+        def ff(*args):
+            subprocess.run(["ffmpeg", "-nostdin", "-v", "error", *map(str, args)], check=True)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            for profile, rate, size in ((NTSC, "30000/1001", 120000), (PAL, "25", 144000)):
+                path = Path(tmp, f"sample{size}.dv")
+                ff("-f", "lavfi", "-i", f"testsrc2=size=720x{profile['height']}:rate={rate}:duration=0.3",
+                   "-f", "lavfi", "-i", "sine=frequency=421:sample_rate=48000:duration=0.3",
+                   "-c:v", "dvvideo", "-pix_fmt", profile["pix_fmt"], "-threads", "1",
+                   "-c:a", "pcm_s16le", "-ac", "2", "-shortest", path)
+                report = dv.analyze(path, profile)
+                self.assertEqual(report["status"], "checked", report)
+                self.assertFalse(report["notes"])
+                media = bytearray(path.read_bytes())
+                self.assertEqual(report["frames_checked"], len(media) // size)
+                # Mark one video DIF block in frame 1 and one full audio block in frame 2.
+                media[size + 7 * 80 + 3] |= 0xA0
+                start = 2 * size + 6 * 80 + 8
+                media[start:start+72] = b"\x80\x00" * 36
+                path.write_bytes(media)
+                avi = path.with_suffix(".avi")
+                ff("-i", path, "-map", "0:v:0", "-c:v", "copy", avi)
+                for src in (path, avi):
+                    result = dv.analyze(src, profile)
+                    self.assertEqual(result["status"], "review", result)
+                    self.assertEqual(result["events"], [
+                        dict(frame=1, kind="video_sta", sta={"A": 1}),
+                        dict(frame=2, kind="audio_errors", blocks=1)])
+                    self.assertEqual(len(result["issues"]), 2)
+                    json.dumps(result)
+                self.assertEqual(path.read_bytes(), media)
+                # Simulate 12-bit AAUX quantization and the corresponding invalid code.
+                for block in range(2 * size, 3 * size, 80):
+                    if media[block] >> 5 == 3 and media[block+3] == 0x50:
+                        media[block+7] |= 1
+                media[start:start+72] = b"\x80\x80\x00" * 24
+                path.write_bytes(media)
+                self.assertEqual(dv.analyze(path, profile)["counts"]["audio_blocks"], 1)
+
+    @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "FFmpeg required")
+    def test_raw_ntsc_timing_and_damage_preview(self):
+        import tapeshift_verify as verify
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp, "archive")
+            root.mkdir()
+            clean = root / "a.dv"
+            subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i",
+                            "testsrc2=size=720x480:rate=30000/1001:duration=1",
+                            "-f", "lavfi", "-i", "sine=frequency=500:sample_rate=48000:duration=1",
+                            "-pix_fmt", "yuv411p", "-c:v", "dvvideo", "-threads", "1",
+                            "-c:a", "pcm_s16le", "-ac", "2", str(clean)], check=True)
+            data = bytearray(clean.read_bytes())
+            data[120000*20 + 7*80 + 3] |= 0xA0
+            damaged = root / "b.dv"
+            damaged.write_bytes(data)
+            report = verify.audit(root, Path(tmp), previews=3)
+            a, b = report["clips"]
+            self.assertEqual(a["rate"], "30000/1001")
+            self.assertFalse(a["issues"], a["issues"])
+            self.assertEqual(b["dv"]["events"][0]["frame"], 20)
+            self.assertFalse(report["candidates"])
+            first = report["previews"][0]
+            self.assertIn("video_sta", first["reason"])
+            self.assertEqual([(v["path"], v["frame"]) for v in first["views"]],
+                             [("b.dv", 20), ("a.dv", 20)])
+            self.assertTrue(first["views"][1]["jpeg"])
+            self.assertEqual(data, damaged.read_bytes())

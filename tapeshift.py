@@ -15,6 +15,7 @@ import tempfile
 from time import monotonic
 
 import tapeshift_verify as verify
+import tapeshift_manifest as manifest
 
 PROFILES = {"minidv": ("smpte170m",)*3, "hi8": ("smpte170m",)*3,
             "pal": ("bt470bg", "bt470bg", "gamma28")}
@@ -32,14 +33,14 @@ def positive(value):
 
 def parser():
     p = argparse.ArgumentParser(description=__doc__,
-        epilog="Run 'tapeshift.sh verify --help' for the read-only archive verifier.")
+        epilog="Use verify --help for archive audits or benchmark --help for local performance tests.")
     p.add_argument("root", nargs="?", type=Path, help="source folder; prompt if omitted")
     p.add_argument("--retry", type=Path, help="one source path per line (legacy format)")
     p.add_argument("--jobs", type=positive, default=max(1,min(4,(os.cpu_count() or 2)//2)))
     p.add_argument("--threads", type=positive, default=2)
     p.add_argument("--timeout", type=positive, default=3600, help="seconds per encoding attempt")
     p.add_argument("--dry-run", action="store_true")
-    p.add_argument("--overwrite", action="store_true", help="replace derived MOVs only")
+    p.add_argument("--overwrite", action="store_true", help="replace derived MOVs and their TapeShift records")
     p.add_argument("--clean-tmp-on-fail", action="store_true")
     p.add_argument("--color-profile", type=str.lower)
     p.add_argument("--max-duration", help="optional FFmpeg duration limit (legacy: 00:19:45)")
@@ -84,6 +85,8 @@ def inspect(path):
     video = next((s for s in stream.get("streams",[]) if s["codec_type"]=="video"),None)
     if not video:
         raise ValueError("missing video stream")
+    if video.get("codec_name") == "dvvideo":
+        video = dict(video, avg_frame_rate=str(verify.video_rate(video)))
     return video,stream
 
 
@@ -96,6 +99,7 @@ def planned(src,args):
         if dst.exists() and not dst.stat().st_size and not args.overwrite:
             raise ValueError(f"empty output; inspect and use --overwrite: {dst}")
         if args.overwrite or not dst.exists():
+            manifest.target_stamp(dst,src)
             yield dst,prof,scale
 
 
@@ -106,7 +110,7 @@ def publish(tmp,dst,overwrite):
     try:
         os.link(tmp,dst)
     except OSError as e:
-        if e.errno not in (errno.EOPNOTSUPP,errno.ENOSYS,errno.EPERM,errno.EXDEV):
+        if e.errno not in (errno.EOPNOTSUPP,errno.ENOTSUP,errno.ENOSYS,errno.EPERM,errno.EXDEV):
             raise
         # FAT/exFAT and some SMB shares lack hard links. Reserve only a new
         # destination atomically, then publish over that reservation.
@@ -123,8 +127,9 @@ def publish(tmp,dst,overwrite):
         tmp.unlink()
 
 
-def encode(src,args):
+def encode(src,args,encoder="prores_ks"):
     temps=[]
+    records={}
     try:
         pending = list(planned(src,args))
         if not pending:
@@ -135,6 +140,8 @@ def encode(src,args):
             raise ValueError("empty source")
         before=src.stat()
         video,meta=inspect(src)
+        source=manifest.media(src.name,src,video,meta,verify.digest(src))
+        stamps={dst:manifest.target_stamp(dst,src) for dst,_,_ in pending}
         for dst,prof,scale in pending:
             dst.parent.mkdir(exist_ok=True)
             # Private, unique temporary output. Never reuse or erase existing .tmp files.
@@ -152,16 +159,18 @@ def encode(src,args):
         cmd+=["-filter_complex_threads",str(args.threads),"-filter_complex",graph]
         for i,(_,tmp,prof,scale) in enumerate(temps):
             cmd+=["-map","[vproxy]" if i==1 else "[v0]","-map","0:a:?","-map_metadata","0",
-                  "-c:v","prores_ks","-profile:v",prof,"-threads",str(args.threads),
+                  "-c:v",encoder,"-profile:v",prof,"-threads",str(args.threads),
                   "-c:a","pcm_s16le","-movflags","+use_metadata_tags+write_colr",
                   "-colorspace",color[0],"-color_primaries",color[1],"-color_trc",color[2]]
+            if encoder=="prores_videotoolbox":
+                cmd+=["-allow_sw","0"]
             if args.max_duration:
                 cmd+=["-t",args.max_duration]
             cmd+=["-f","mov",str(tmp)]
         result=verify.run(cmd,capture_output=True,text=True,timeout=args.timeout)
         if result.returncode:
             raise ValueError(result.stderr.strip() or f"FFmpeg exit {result.returncode}")
-        for _,tmp,_,_ in temps:
+        for dst,tmp,prof,scale in temps:
             out,output_meta=inspect(tmp)
             if not out.get("nb_frames") or int(out["nb_frames"])<=0:
                 raise ValueError(f"no output frames: {tmp}")
@@ -170,34 +179,54 @@ def encode(src,args):
             output_duration=verify.fraction(out.get("duration"))
             rate=verify.fraction(video.get("avg_frame_rate"))
             expected=video.get("nb_frames")
-            if not args.max_duration and str(expected).isdigit() and int(out["nb_frames"]) != (
+            frame_check=not args.max_duration and str(expected).isdigit()
+            duration_check=bool(not args.max_duration and source_duration and rate)
+            if frame_check and int(out["nb_frames"]) != (
                     int(expected)*(2 if args.deinterlace=="bob" else 1)):
                 raise ValueError(f"frame count mismatch: {tmp}")
-            if not args.max_duration and source_duration and rate and (
+            if duration_check and (
                     not output_duration or abs(source_duration-output_duration)>2/rate):
                 raise ValueError(f"duration mismatch: {tmp}")
-            if sum(s["codec_type"]=="audio" for s in meta["streams"]) != sum(
-                    s["codec_type"]=="audio" for s in output_meta["streams"]):
+            output=manifest.media(dst.relative_to(src.parent).as_posix(),tmp,out,output_meta,verify.digest(tmp))
+            if source["audio_streams"] != output["audio_streams"]:
                 raise ValueError(f"audio stream count mismatch: {tmp}")
+            settings=dict(encoder=encoder, profile=int(prof), audio="pcm_s16le", threads=args.threads,
+                          color_profile=args.color_profile, color_tags=color, deinterlace=args.deinterlace,
+                          filters=f"yadif=mode={mode}:parity=auto:deint=all{scale}", max_duration=args.max_duration)
+            record=manifest.make_record(source,output,settings,frame_check,duration_check)
+            records[dst]=manifest.stage(dst,record)
         after=src.stat()
-        if (before.st_size,before.st_mtime_ns,before.st_ino)!=(after.st_size,after.st_mtime_ns,after.st_ino):
+        if (before.st_size,before.st_mtime_ns,before.st_ino,before.st_dev) != (
+                after.st_size,after.st_mtime_ns,after.st_ino,after.st_dev):
             raise ValueError("source changed during encode")
         for dst,tmp,_,_ in temps:
             if dst.parent.is_symlink() or dst.is_symlink() or (dst.exists() and not dst.is_file()):
                 raise ValueError(f"destination changed: {dst}")
+            if manifest.target_stamp(dst,src)!=stamps[dst]:
+                raise ValueError(f"manifest changed: {dst}")
             publish(tmp,dst,args.overwrite)
+            try:
+                publish(records[dst],manifest.sidecar(dst),stamps[dst] is not None)
+            except (OSError,ValueError) as e:
+                raise ValueError(f"published MOV without updated manifest: {dst}: {e}") from e
         return "success",str(src)
     except (ValueError,OSError,subprocess.SubprocessError) as e:
         if args.clean_tmp_on_fail:
             for _,tmp,_,_ in temps:
                 tmp.unlink(missing_ok=True)
         return "failed",f"{src}: {e}"
+    finally:
+        for tmp in records.values():
+            tmp.unlink(missing_ok=True)
 
 
 def main(argv=None):
     argv=list(sys.argv[1:] if argv is None else argv)
     if argv and argv[0] in ("verify","--verify"):
         return verify.main(argv[1:])
+    if argv and argv[0] == "benchmark":
+        import tapeshift_bench
+        return tapeshift_bench.main(argv[1:])
     p=parser(); args=p.parse_args(argv)
     if not all(shutil.which(x) for x in ("ffmpeg","ffprobe")):
         p.error("ffmpeg and ffprobe required")

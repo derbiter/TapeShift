@@ -8,7 +8,7 @@ from functools import cached_property
 from dataclasses import dataclass, field
 from fractions import Fraction
 import hashlib
-import html
+import sqlite3
 import json
 import os
 from pathlib import Path
@@ -17,6 +17,11 @@ import shutil
 import subprocess
 import sys
 import tempfile
+
+from tapeshift_cache import Cache, fingerprint, workspace
+from tapeshift_dv import analyze as analyze_dv
+from tapeshift_manifest import verify_records
+from tapeshift_qc import MAX_PREVIEWS, add_previews, report_html
 
 VIDEO = {".avi", ".dv", ".mov", ".m4v", ".mp4"}
 SOURCE = {".avi", ".dv"}
@@ -54,6 +59,16 @@ def fraction(value):
         return Fraction(0)
 
 
+def video_rate(video):
+    # FFprobe may give raw DV a stream clock (e.g. 60000/1) as avg_frame_rate.
+    # Use the nominal SD DV rate only when it agrees with the video standard.
+    if video.get("codec_name") == "dvvideo":
+        nominal = {480: Fraction(30000, 1001), 576: Fraction(25)}.get(video.get("height"))
+        if nominal and fraction(video.get("r_frame_rate")) == nominal:
+            return nominal
+    return fraction(video.get("avg_frame_rate"))
+
+
 def signature(pixels):
     # 9x8 grayscale dHash plus mean luminance, one signature per decoded frame.
     bits = 0
@@ -78,6 +93,37 @@ class Clip:
     video: dict = field(default_factory=dict)
     first_pts: Fraction = Fraction(0)
     stat_snapshot: tuple = ()
+    dv: dict = field(default_factory=dict)
+    manifest: dict = field(default_factory=dict)
+    cache_hit: bool = False
+    cacheable: bool = False
+    inferred_layout: bool = False
+
+    @property
+    def cache_key(self):
+        return (self.sha, self.size, self.path.suffix.lower())
+
+    def checkpoint(self):
+        # PCM is ephemeral. Retain audio hashes and structural facts.
+        return dict(frames=self.frames, perceptual=self.perceptual, dv=self.dv,
+                    streams=self.probe["streams"], rate=str(self.rate), first_pts=str(self.first_pts),
+                    audio=self.track_info(), issues=self.issues, notes=self.notes,
+                    inferred_layout=self.inferred_layout)
+
+    def restore(self, data, scratch, index):
+        self.frames = data["frames"]
+        self.perceptual = [tuple(sig) for sig in data["perceptual"]]
+        self.dv, self.issues, self.notes = data["dv"], data["issues"], data["notes"]
+        self.probe = {"streams": data["streams"]}
+        self.video = next(s for s in data["streams"] if s.get("codec_type") == "video")
+        self.rate, self.first_pts = Fraction(data["rate"]), Fraction(data["first_pts"])
+        self.audio = [dict(track, pcm=scratch / f"{index}-{j}.pcm")
+                      for j, track in enumerate(data["audio"])]
+        self.inferred_layout = data["inferred_layout"]
+        self.cache_hit = self.cacheable = True
+
+    def track_info(self):
+        return [{k:v for k,v in a.items() if k != "pcm"} for a in self.audio]
 
     @cached_property
     def exact_anchors(self):
@@ -103,16 +149,27 @@ class Clip:
                     frames=len(self.frames), duration=float(len(self.frames)/self.rate)
                     if self.rate else None, issues=self.issues, notes=self.notes,
                     streams=self.probe.get("streams", []),
-                    audio=[{k:v for k,v in a.items() if k != "pcm"} for a in self.audio])
+                    audio=self.track_info(), dv=self.dv, manifest=self.manifest,
+                    cache_hit=self.cache_hit)
 
 
-def scan(path, scratch, index):
+def snapshot(path):
+    st = path.stat()
+    return st.st_size, st.st_mtime_ns, st.st_ino, st.st_dev
+
+
+def scan(path, scratch, index, cache=None):
     c = Clip(path)
     try:
-        before = path.stat()
-        c.size = before.st_size
-        c.stat_snapshot = (before.st_size,before.st_mtime_ns,before.st_ino,before.st_dev)
+        c.stat_snapshot = snapshot(path)
+        c.size = c.stat_snapshot[0]
         c.sha = digest(path)
+        if snapshot(path) != c.stat_snapshot:
+            raise ValueError("File changed while hashing")
+        record = cache.get("clip", c.cache_key) if cache else None
+        if record:
+            c.restore(record, scratch, index)
+            return c
         p = run(["ffprobe", "-v", "error", "-protocol_whitelist", "file,pipe", "-show_streams", "-show_format",
                  "-of", "json", str(path)], capture_output=True, text=True)
         if p.returncode or p.stderr:
@@ -126,7 +183,7 @@ def scan(path, scratch, index):
         if len(videos) != 1:
             c.issues.append("Multiple video streams; only first compared")
         c.video = videos[0]
-        c.rate = fraction(c.video.get("avg_frame_rate"))
+        c.rate = video_rate(c.video)
         if not c.rate:
             c.issues.append("Unknown frame rate")
         gray = scratch / f"{index}.gray"
@@ -143,8 +200,20 @@ def scan(path, scratch, index):
         for stream,pcm in audio:
             cmd += ["-map",f"0:{stream['index']}","-vn","-c:a","pcm_s32le","-f","s32le",str(pcm)]
         p = run(cmd,capture_output=True,text=True)
-        if p.returncode or p.stderr.strip():
-            c.issues.append("Decode warnings/errors: " + (p.stderr.strip() or str(p.returncode)))
+        warnings = p.stderr.strip().splitlines()
+        # Layout guessing is common in DV. Block decoded-only matches when inferred.
+        guessed = re.compile(r"^(?:\[[^]]+\] )?Guessed Channel Layout: [^\r\n]+$")
+        c.inferred_layout = any(guessed.fullmatch(w) for w in warnings)
+        if c.inferred_layout:
+            c.notes.append("FFmpeg inferred an audio layout. Only byte-identical copies qualify.")
+            warnings = [w for w in warnings if not guessed.fullmatch(w)]
+        if c.probe.get("format", {}).get("format_name") == "dv":
+            estimate = "Estimating duration from bitrate, this may be inaccurate"
+            if any(w.endswith(estimate) for w in warnings):
+                c.notes.append("Raw DV duration estimated by FFmpeg. Check decoded and DIF counts.")
+                warnings = [w for w in warnings if not w.endswith(estimate)]
+        if p.returncode or warnings:
+            c.issues.append("Decode warnings/errors: " + ("\n".join(warnings) or str(p.returncode)))
         tb = Fraction(0)
         pts = []
         for ln in p.stdout.splitlines():
@@ -188,7 +257,7 @@ def scan(path, scratch, index):
                 c.issues.append(f"Audio {j} empty or invalid")
             if sr and c.rate and abs(Fraction(count,sr)-len(c.frames)/c.rate) > 2/c.rate:
                 c.issues.append(f"Audio {j} duration differs from video")
-            c.audio.append(dict(pcm=pcm, samples=count, rate=sr, channels=channels,
+            c.audio.append(dict(pcm=pcm, stream=s["index"], samples=count, rate=sr, channels=channels,
                                 layout=s.get("channel_layout"), start=start,
                                 sha256=digest(pcm) if pcm.exists() else None))
         if not c.audio:
@@ -197,9 +266,18 @@ def scan(path, scratch, index):
             repeated = sum(a==b for a,b in zip(c.frames,c.frames[1:]))
             if repeated:
                 c.notes.append(f"{repeated} adjacent identical decoded frames; may be natural or concealment.")
-        after = path.stat()
-        if (before.st_size,before.st_mtime_ns,before.st_ino) != (after.st_size,after.st_mtime_ns,after.st_ino):
+        complete = not c.issues
+        c.dv = analyze_dv(path, c.video)
+        c.notes.extend(c.dv["notes"])
+        c.issues.extend(c.dv["issues"])
+        if c.dv["status"] in ("checked", "review") and c.dv["frames_checked"] != len(c.frames):
+            c.issues.append("Encoded DV and decoded frame counts differ")
+        if snapshot(path) != c.stat_snapshot:
             c.issues.append("File changed during scan")
+        elif complete and c.dv["status"] != "incomplete":
+            c.cacheable = True
+            if cache:
+                cache.put("clip", c.cache_key, c.checkpoint())
     except (OSError, ValueError, TypeError, KeyError, IndexError, subprocess.SubprocessError) as e:
         c.issues.append(f"Scan incomplete: {e}")
     return c
@@ -247,6 +325,23 @@ def matching_runs(flags, minimum=1):
     return out
 
 
+def ensure_pcm(clip, track):
+    """A new overlap on a reused clip can require audio at an arbitrary sample."""
+    if not clip.cache_hit or track["pcm"].exists():
+        return
+    part = track["pcm"].with_suffix(".partial")
+    cmd = ["ffmpeg", "-nostdin", "-v", "error", "-xerror", "-protocol_whitelist",
+           "file,pipe", "-i", str(clip.path), "-map", f"0:{track['stream']}",
+           "-vn", "-c:a", "pcm_s32le", "-f", "s32le", str(part)]
+    try:
+        p = run(cmd, capture_output=True)
+        if p.returncode or p.stderr or digest(part) != track["sha256"]:
+            raise OSError("Re-decoded audio failed cached SHA-256 check")
+        part.replace(track["pcm"])
+    finally:
+        part.unlink(missing_ok=True)
+
+
 def audio_compare(a,b,ia,ib,n):
     """Compare all aligned PCM tracks; exact equality only, never resample."""
     if len(a.audio)!=len(b.audio) or not a.audio:
@@ -263,6 +358,8 @@ def audio_compare(a,b,ia,ib,n):
         sb = round((b.first_pts+ib/b.rate-by)*sr)
         count = round(Fraction(n)*sr/a.rate)
         # NTSC fractional audio sample boundaries can differ by one sample.
+        ensure_pcm(a, x)
+        ensure_pcm(b, y)
         if min(sa,sb)<0 or not x["pcm"].exists() or not y["pcm"].exists():
             return {"status":"audio timing/coverage unresolved", "tracks":results}
         count = min(count,x["samples"]-sa,y["samples"]-sb)
@@ -356,7 +453,8 @@ def compare(a,b,compare_audio=True):
         if not runs:
             continue
         hits=sum(similar)
-        if hits < min(n,max(3,round(float(a.rate)))) or hits/n < .5:
+        # Short clips with an isolated bad frame still deserve visual review.
+        if hits < min(max(3, (4*n+4)//5), max(3, round(float(a.rate)))) or hits/n < .5:
             continue
         score=(sum(exact),hits,n)
         if best is None or score>best[0]:
@@ -373,6 +471,7 @@ def compare(a,b,compare_audio=True):
     extra_streams=any(s.get("codec_type") not in ("video","audio")
                       for c in (a,b) for s in c.probe.get("streams",[]))
     verified=(a.clean and b.clean and all(exact) and same_format and not extra_streams and
+              not (a.inferred_layout or b.inferred_layout) and
               audio["status"]=="exact PCM" and all(t["known_start"] for t in audio["tracks"]))
     return dict(type="full overlap" if full_a and full_b else "contained overlap" if full_a or full_b else "partial overlap",
                 a_start=ia,b_start=ib,frames=n,exact_frames=sum(exact),
@@ -397,6 +496,14 @@ def inventory(root):
                 if p.is_symlink() or not p.is_file():
                     skipped.append(str(p)+" (not a regular non-symlink file)")
                 else:
+                    if name.startswith("._"):
+                        try:
+                            with p.open("rb") as f:
+                                if f.read(4) == b"\x00\x05\x16\x07":  # AppleDouble metadata
+                                    continue
+                        except OSError as e:
+                            skipped.append(str(e))
+                            continue
                     paths.append(p)
     return sorted(paths),skipped
 
@@ -416,23 +523,31 @@ def provenance(clips,idx,root,pairs):
         if not candidates:
             candidates=[s for s in sources if identity(s.path)[1]==prefix]
             hint=True
+        recorded = d.manifest.get("status") == "verified"
+        if recorded:
+            candidates = [s for s in sources if str(s.path.relative_to(root)) == d.manifest["source"]]
+            hint = False
         row={"derivative":str(d.path.relative_to(root)),
              "candidates":[str(s.path.relative_to(root)) for s in candidates],
              "status":"source missing" if not candidates else "ambiguous/name hint"}
         if len(candidates)==1 and not hint:
             s=candidates[0]
-            row["status"]="filename-associated (not proven)"
+            row["status"]="manifest verified" if recorded else "filename-associated (not proven)"
             if s.rate and d.rate:
                 delta=float(len(s.frames)/s.rate-len(d.frames)/d.rate)
                 row["source_minus_output_seconds"]=delta
                 if delta>max(2/float(s.rate),2/float(d.rate)):
                     row["status"]="possible truncated derivative"
-                    if abs(float(len(d.frames)/d.rate)-1185)<.2:
+                    if recorded and d.manifest["record"]["settings"].get("max_duration"):
+                        row["note"]="The transcode record includes an explicit duration limit."
+                    elif abs(float(len(d.frames)/d.rate)-1185)<.2:
                         row["note"]="Near legacy TapeShift 19:45 cap"
                 elif delta < -max(2/float(s.rate),2/float(d.rate)):
                     row["status"]="derivative longer than source"
             if not s.clean or not d.clean:
                 row["note"]="Source or derivative has scan issues; investigate."
+        if d.manifest.get("status") in ("invalid", "mismatch", "unresolved"):
+            row["status"] = "manifest " + d.manifest["status"]
         row["content_evidence"] = [
             dict(source=next(n for n in (p["a"],p["b"]) if n!=row["derivative"]),
                  type=p["type"], exact_frames=p["exact_frames"], compared_frames=p["frames"],
@@ -445,28 +560,57 @@ def provenance(clips,idx,root,pairs):
         related=[d for d in derivative if identity(d.path)[0]==base and
                  s.path.parent in (d.path.parent,d.path.parent.parent)]
         sidecars=[str(p.relative_to(root)) for p in idx if p.parent==s.path.parent and p.stem.casefold()==s.path.stem.casefold()]
+        variants = {d.variant for d in related}
+        if any(d.variant != "proxy" and d.manifest.get("status") == "verified" and
+               d.manifest["record"]["settings"].get("deinterlace") in ("frame", "bob") for d in related):
+            variants.add("deinterlaced")
         rows.append(dict(source=str(s.path.relative_to(root)),sidecars=sidecars,
                          derivatives=[str(d.path.relative_to(root)) for d in related],
                          status="source inventory" if related else "no associated derivative found",
-                         missing_expected_variants=sorted({"interlaced","deinterlaced"} -
-                             {d.variant for d in related})))
+                         missing_expected_variants=sorted({"interlaced","deinterlaced"} - variants)))
     return rows
 
 
-def audit(root, scratch, jobs=1):
+def cached_comparison(a, b, cache):
+    # The cached pair has no paths, provenance or keeper decisions.
+    key = (a.cache_key, b.cache_key)
+    reusable = a.cacheable and b.cacheable
+    record = cache.get("pair", key) if reusable else None
+    if record is not None:
+        cache.stats["pair_hits"] += 1
+        return record["evidence"]
+    cache.stats["pair_misses"] += 1
+    evidence = compare(a, b)
+    if reusable:
+        cache.put("pair", key, {"evidence": evidence})
+    return evidence
+
+
+def audit(root, scratch, jobs=1, cache=None, previews=0):
+    cache = cache or Cache(None)
     paths,skipped=inventory(root)
     idx=[p for p in paths if p.suffix.lower()==".idx"]
     media=[p for p in paths if p.suffix.lower()!=".idx"]
     clips=[None]*len(media)
     start=monotonic()
     with ThreadPoolExecutor(max_workers=jobs) as pool:
-        pending={pool.submit(scan,p,scratch,i):i for i,p in enumerate(media)}
-        for completed,future in enumerate(as_completed(pending),1):
-            i=pending[future]
-            clips[i]=future.result()
-            eta=(monotonic()-start)*(len(media)-completed)/completed
-            print(f"Scanned {completed}/{len(media)}: {media[i].relative_to(root)} (ETA ~{eta:.0f}s)",
-                  file=sys.stderr,flush=True)
+        pending = {pool.submit(scan,p,scratch,i,cache):i for i,p in enumerate(media)}
+        try:
+            for completed,future in enumerate(as_completed(pending),1):
+                i = pending[future]
+                clips[i] = future.result()
+                hit = clips[i].cache_hit
+                cache.stats["hits" if hit else "misses"] += 1
+                eta = (monotonic()-start)*(len(media)-completed)/completed
+                print(f"{'Reused' if hit else 'Scanned'} {completed}/{len(media)}: "
+                      f"{media[i].relative_to(root)} (ETA ~{eta:.0f}s)", file=sys.stderr,flush=True)
+        finally:
+            for future in pending:
+                future.cancel()
+    lookup = {str(c.path.relative_to(root)):c for c in clips}
+    manifests = verify_records(root, clips)
+    for record in manifests:
+        lookup[record["derivative"]].manifest = record
     pairs=[]; recommendations={str(c.path.relative_to(root)):"Retain: no verified redundant coverage" for c in clips}
     print(f"Comparing {len(clips)} clips",file=sys.stderr,flush=True)
     for i,a in enumerate(clips):
@@ -475,7 +619,7 @@ def audit(root, scratch, jobs=1):
         for j in range(i+1,len(clips)):
             b=clips[j]
             try:
-                evidence=compare(a,b)
+                evidence=cached_comparison(a,b,cache)
             except OSError as e:
                 skipped.append(f"Comparison failed: {a.path} / {b.path}: {e}")
                 continue
@@ -483,19 +627,47 @@ def audit(root, scratch, jobs=1):
                 continue
             pa,pb=str(a.path.relative_to(root)),str(b.path.relative_to(root))
             evidence.update(a=pa,b=pb,rate=str(a.rate))
+            if any(c.manifest.get("status") in ("invalid", "unresolved", "mismatch") for c in (a,b)):
+                evidence.update(verified=False, reason="Provenance needs review")
             if a.rate and b.rate:
                 n=evidence["frames"]
                 evidence["a_seconds"]=[float(evidence["a_start"]/a.rate),float((evidence["a_start"]+evidence.get("a_frames",n))/a.rate)]
                 evidence["b_seconds"]=[float(evidence["b_start"]/b.rate),float((evidence["b_start"]+evidence.get("b_frames",n))/b.rate)]
             pairs.append(evidence)
-    for c in clips:
+    sidecars = []
+    for p in idx:
         try:
-            st=c.path.stat()
-            if c.stat_snapshot!=(st.st_size,st.st_mtime_ns,st.st_ino,st.st_dev):
+            sidecars.append(dict(path=str(p.relative_to(root)),bytes=p.stat().st_size,sha256=digest(p)))
+        except OSError as e:
+            sidecars.append(dict(path=str(p.relative_to(root)),error=str(e)))
+            skipped.append(str(e))
+    for c in clips:
+        if c.manifest.get("status") in ("invalid", "unresolved", "mismatch"):
+            c.issues.append("Manifest: " + c.manifest["detail"])
+            recommendations[str(c.path.relative_to(root))] = "Retain: provenance review required"
+    result = dict(schema=2, root=str(root), skipped=skipped, clips=[c.summary(root) for c in clips],
+                  sidecars=sidecars, pairs=pairs, provenance=provenance(clips,idx,root,pairs),
+                  recommendations=recommendations, media_changed=False, cache=cache.stats)
+    if previews:
+        preview_key = fingerprint(previews, [(name, c.cache_key, c.dv) for name,c in lookup.items()], pairs)
+        saved = cache.get("previews", preview_key)
+        if saved is None:
+            add_previews(result, root, previews)
+        else:
+            result["previews"] = saved
+            cache.stats["previews_reused"] = True
+    if manifests and verify_records(root, clips) != manifests:
+        skipped.append("Transcode records changed during the scan. Repeat verification on a stable copy.")
+    for name,c in lookup.items():
+        try:
+            if c.stat_snapshot != snapshot(c.path):
                 skipped.append(f"File changed since scan: {c.path}")
-                recommendations[str(c.path.relative_to(root))]="Retain: file changed since scan"
+                recommendations[name] = "Retain: file changed since scan"
         except OSError as e:
             skipped.append(str(e))
+    if previews and not skipped and saved is None and all(
+            view.get("jpeg") for item in result["previews"] for view in item["views"]):
+        cache.put("previews", preview_key, result["previews"])
     # Keepers cannot depend on another proposed removal. Choose a single
     # retained, clean, same-kind file; never propose dropping a source for MOV.
     order=sorted(range(len(clips)),key=lambda i:(-len(clips[i].frames),-clips[i].size,str(clips[i].path)))
@@ -506,7 +678,6 @@ def audit(root, scratch, jobs=1):
         if pair["verified"]:
             relationships[pair["a"]].append(pair)
             relationships[pair["b"]].append(pair)
-    lookup={str(c.path.relative_to(root)):c for c in clips}
     for i in order:
         c=clips[i]; name=str(c.path.relative_to(root)); keeper=None
         if c.clean and not skipped:
@@ -525,64 +696,49 @@ def audit(root, scratch, jobs=1):
                 break
         if keeper is None:
             retained.add(name)
-    sidecars=[]
-    for p in idx:
-        try:
-            sidecars.append(dict(path=str(p.relative_to(root)),bytes=p.stat().st_size,sha256=digest(p)))
-        except OSError as e:
-            sidecars.append(dict(path=str(p.relative_to(root)),error=str(e)))
-    return dict(schema=1,root=str(root),skipped=skipped,clips=[c.summary(root) for c in clips],
-                sidecars=sidecars,pairs=pairs,provenance=provenance(clips,idx,root,pairs),
-                recommendations=recommendations,candidates=candidates,
-                potential_logical_bytes=sum(c["bytes"] for c in candidates),
-                media_changed=False)
-
-
-def report_html(report):
-    esc=lambda x:html.escape(str(x))
-    def table(headers, rows):
-        return "<table><thead><tr>"+"".join("<th>"+esc(h)+"</th>" for h in headers)+"</tr></thead><tbody>"+ "".join("<tr>"+"".join("<td>"+esc(v)+"</td>" for v in row)+"</tr>" for row in rows)+"</tbody></table>"
-    def detail(obj):
-        return "<pre>"+esc(json.dumps(obj,indent=2,ensure_ascii=False))+"</pre>"
-    body="<h1>TapeShift Verify</h1><p>Read-only archival audit. No media changed. All candidates require human review and independently verified backup. Matching is conservative; no match does not prove uniqueness.</p>"
-    body+="<p>Archive: "+esc(report.get("root",""))+"</p>"
-    body+=f"<p>{len(report['clips'])} clips · {len(report['pairs'])} overlap findings · {len(report['candidates'])} redundant coverage candidates · {report['potential_logical_bytes']/1e9:.2f} GB logical candidate size (not verified reclaimed space)</p>"
-    body+="<h2>Review recommendations</h2>"+ "<p>Keep AVI/DV sources and IDX sidecars. Review all differing frames and audio intervals; do not use this report alone to delete anything.</p>"+table(["File","Recommendation"],report["recommendations"].items())
-    body+="<h2>Candidate keeper relationships</h2>"+table(["Candidate","Retained file","Evidence","GB"],[(p["candidate"],p["keeper"],p["evidence"],round(p["bytes"]/1e9,3)) for p in report["candidates"]])
-    body+="<h2>Overlap evidence</h2><p>Frame positions are zero-based, ranges end-exclusive; mismatch ranges are relative to the overlap start. Approximate matches are never verified coverage.</p>"
-    for p in report["pairs"]:
-        body+="<details><summary>"+esc(f"{p['type']}: {p['a']} ↔ {p['b']} | {p['exact_frames']}/{p['frames']} exact frames | {p['audio']['status']} | "+("verified coverage" if p["verified"] else "review required"))+"</summary>"+detail(p)+"</details>"
-    body+="<h2>Integrity inventory</h2>"+table(["File","Variant","Frames","Seconds","Issues","Notes"],[(c["path"],c["variant"],c["frames"],c["duration"],"; ".join(c["issues"]) or "No detected decode issues","; ".join(c["notes"])) for c in report["clips"]])
-    body+="<h2>Provenance and IDX</h2>"+detail(report["provenance"])+detail(report["sidecars"])
-    body+="<h2>Skipped paths</h2>"+detail(report["skipped"])
-    return '<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>TapeShift Verify</title><style>body{font:15px system-ui,sans-serif;max-width:1200px;margin:30px auto;padding:0 20px;color:#17212b;background:#f7f9fb}h1,h2{color:#163e50}table{width:100%;border-collapse:collapse;background:white}td,th{padding:9px;border:1px solid #dce3e8;text-align:left;overflow-wrap:anywhere}th{background:#e9f1f4}details{padding:12px;background:white;border:1px solid #dce3e8;margin:8px 0}summary{cursor:pointer;overflow-wrap:anywhere}pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#eef2f5;padding:12px}</style>'+body+"</html>"
+    result.update(candidates=candidates, potential_logical_bytes=sum(c["bytes"] for c in candidates))
+    return result
 
 
 def main(argv=None):
-    parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("root",type=Path,help="archive root (read only)")
-    parser.add_argument("--output",required=True,type=Path,help="new report directory outside archive")
-    parser.add_argument("--jobs",type=int,default=min(2,os.cpu_count() or 1),help="parallel decode jobs (default: up to 2)")
-    args=parser.parse_args(argv)
-    if args.jobs<1:
-        parser.error("--jobs must be positive")
-    root=args.root.resolve(strict=True)
-    output=args.output.resolve()
-    if not root.is_dir() or output==root or root in output.parents:
-        parser.error("output must be a new directory outside the archive root")
-    if output.exists():
-        parser.error("output already exists; use a fresh directory")
-    if not all(shutil.which(x) for x in ("ffmpeg","ffprobe")):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("root", type=Path, help="archive root (read only)")
+    parser.add_argument("--output", required=True, type=Path, help="local audit folder outside archive")
+    parser.add_argument("--jobs", type=int, default=min(2,os.cpu_count() or 1), help="parallel scans")
+    parser.add_argument("--previews", type=int, default=6, help=f"HTML preview limit (0 to {MAX_PREVIEWS})")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--resume", action="store_true", help="reuse a previous audit or continue an interrupted scan")
+    mode.add_argument("--no-cache", action="store_true", help="skip persistent checkpoints")
+    args = parser.parse_args(argv)
+    if args.jobs < 1 or not 0 <= args.previews <= MAX_PREVIEWS:
+        parser.error(f"jobs must be positive and previews must be 0 to {MAX_PREVIEWS}")
+    if not all(shutil.which(x) for x in ("ffmpeg", "ffprobe")):
         parser.error("ffmpeg and ffprobe required")
-    output.mkdir(parents=False,exist_ok=False)
-    # Scratch stays outside archive and is automatically removed.
-    with tempfile.TemporaryDirectory(prefix="work-",dir=output) as work:
-        result=audit(root,Path(work),args.jobs)
-    (output/"report.json").write_text(json.dumps(result,indent=2,ensure_ascii=False),encoding="utf-8")
-    (output/"report.html").write_text(report_html(result),encoding="utf-8")
-    print(output/"report.html")
+    try:
+        root = args.root.resolve(strict=True)
+        output = args.output.resolve()
+        with workspace(root, output, args.resume, not args.no_cache) as cache:
+            with tempfile.TemporaryDirectory(prefix="work-", dir=output) as work:
+                result = audit(root, Path(work), args.jobs, cache, args.previews)
+            dest = output
+            if any((output / name).exists() or (output / name).is_symlink()
+                   for name in ("report.json", "report.html")):
+                dest = Path(tempfile.mkdtemp(prefix="run-", dir=output))
+            page = report_html(result)
+            result.pop("previews", None)
+            with (dest / "report.json").open("x", encoding="utf-8") as f:
+                json.dump(result, f, indent=2, ensure_ascii=False)
+            with (dest / "report.html").open("x", encoding="utf-8") as f:
+                f.write(page)
+        print(dest / "report.html")
+    except KeyboardInterrupt:
+        print("Interrupted. " + ("Restart in a fresh directory." if args.no_cache else
+              "Use --resume with the same root and output to reuse completed checks."), file=sys.stderr)
+        return 130
+    except (OSError, ValueError, sqlite3.Error, subprocess.SubprocessError) as exc:
+        parser.error(str(exc))
     return 0
 
 
-if __name__=="__main__":
+if __name__ == "__main__":
     sys.exit(main())

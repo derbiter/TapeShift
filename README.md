@@ -1,20 +1,54 @@
 # TapeShift
 
-Fast, safe MiniDV/Hi8 to ProRes transcoding and archival verification.
-
-TapeShift recursively scans DV/AVI sources and makes ProRes HQ masters and
-ProRes proxies in adjacent `PRORES/` and `PROXIES/` folders. The experimental
-verification workflow audits originals and derivatives without changing media.
+TapeShift converts DV and AVI captures into ProRes HQ masters and proxies.
+Its experimental read-only verifier compares original captures and derivatives,
+flags possible damage and shows discrepant frames side by side.
 
 ## Requirements
 
-- Python 3.10+ and FFmpeg/FFprobe 6+ with `prores_ks`.
-- macOS: `brew install python ffmpeg`. Linux: install the equivalent packages.
-- Python standard library only; no GNU coreutils or macOS-specific utilities.
+Use Python 3.10+ and FFmpeg/FFprobe 6+ with `prores_ks`. On macOS, run
+`brew install python ffmpeg`. On Linux, install the equivalent packages.
+The Python code uses the standard library. You can replace `./tapeshift.sh`
+with `python3 tapeshift.py` in any command below.
 
-The Python entry point also avoids the Bash dependency on other platforms.
-Linux/FFmpeg 7.1.6 synthetic tests pass; macOS, Windows and NAS acceptance
-testing is still required.
+## Verify a tape folder
+
+Start with a small, stable copy. Choose a new audit directory on a healthy
+local disk outside the scanned tree. These examples use macOS paths.
+
+```bash
+tape="/Volumes/Archive/Tape 01"
+audit="$HOME/Desktop/Tape01-audit"
+./tapeshift.sh verify "$tape" --output "$audit" --jobs 2
+open "$audit/report.html"
+```
+
+- The [verification guide](VERIFY.md) explains file hashes, overlap ranges,
+  audio comparisons, source associations and keeper recommendations.
+- [DV checks](DV.md) inspect encoded DV25 blocks for signs of damage or
+  concealment, including errors that can survive a clean video decode.
+- [Visual review](QC.md) includes up to six examples by default. Set
+  `--previews 0` to omit images. Keep reports and cached previews private.
+
+To continue after an interruption or repeat an audit, reuse both paths.
+TapeShift rechecks file hashes and reuses eligible fingerprints, comparisons
+and previews. Open the report path printed at completion. Earlier reports
+are preserved.
+
+```bash
+./tapeshift.sh verify "$tape" --output "$audit" --resume
+```
+
+For a fresh audit without persistent checkpoints or thumbnails, use a new
+directory. This run still writes HTML and JSON reports and cannot be resumed.
+
+```bash
+./tapeshift.sh verify "$tape" --output "$HOME/Desktop/Tape01-once" --no-cache --previews 0
+```
+
+Verification never modifies media. Keep AVI/DV originals, IDX sidecars and
+independent backups. Inspect flagged frames and audio before any cleanup.
+TapeShift has no deletion or quarantine command.
 
 ## Transcode
 
@@ -23,59 +57,47 @@ testing is still required.
 ./tapeshift.sh "/Volumes/Archive/Tape 01" --color-profile minidv
 ```
 
-Or run `python3 tapeshift.py` and follow the prompts. Existing invocation
-flags remain supported. Masters and proxies share one decoding and
-deinterlacing pass when both outputs are needed; independently existing
-outputs are skipped. See `./tapeshift.sh --help` for all options.
+Run `./tapeshift.sh` for prompts or `./tapeshift.sh --help` for all options.
+Dry runs create no outputs or logs. Masters and proxies share one decode
+and deinterlacing pass when both are needed. Every newly encoded MOV in
+`PRORES/` or `PROXIES/` gets a [manifest](MANIFEST.md) named
+`<clip>.mov.tapeshift.json` recording source and output hashes, encoding
+settings and validation results. Keep these records beside their MOVs.
 
-- `--jobs N`: file concurrency (default: up to 4, based on CPU count).
-- `--threads N`: FFmpeg threads per encoder (default 2).
-- `--color-profile minidv|hi8|pal`: color tagging. PAL uses BT.470 BG
-  matrix/primaries and gamma 2.8 transfer instead of relabeling as NTSC.
-- `--deinterlace frame|bob`: one frame per source frame (legacy default) or
-  one per field (NTSC 59.94p/PAL 50p for ordinary interlaced DV).
-- `--timeout N`: seconds per encode attempt.
-- `--retry FILE`: one source path per line, compatible with failed-file logs.
-- `--overwrite`: replace existing derived MOVs after validating new outputs.
-- `--clean-tmp-on-fail`: remove temporary files created by that failed job.
-- `--log-dir DIR`: location of timestamped success/failure/error logs.
+- `--jobs N` controls concurrent files (up to four by default).
+  `--threads N` sets FFmpeg threads per encoder (default two).
+- `--color-profile minidv|hi8|pal` selects color tags. PAL uses BT.470 BG
+  matrix and primaries with gamma 2.8 transfer.
+- `--deinterlace frame|bob` gives one frame per input frame by default or
+  one per field with bob (59.94p NTSC or 50p PAL for ordinary interlaced DV).
+- `--timeout N` sets the encode timeout in seconds. Use `--log-dir DIR` for
+  timestamped logs and `--retry FILE` for one source path per line.
+- `--clean-tmp-on-fail` removes the failed job's temporary MOVs.
 
-**Behavior change from v1.3.1:** Full source duration is now the default.
-The earlier hard-coded 19:45 cap could discard valid footage. To intentionally
-reproduce that limit, use `--max-duration 00:19:45`. FAT32 source splits remain
-separate captures; the tool does not concatenate files or split output for FAT32.
-Use an output filesystem capable of storing large ProRes files.
+**Duration change from v1.3.1**. Exports now use the full source by default.
+Use `--max-duration 00:19:45` only to reproduce the old cap. FAT32 source
+splits stay separate. Choose storage that supports large ProRes files.
 
-## Verify an archive (experimental)
+The transcoder skips existing MOVs without validating or backfilling them.
+`--overwrite` replaces derivatives and their TapeShift records after output
+checks. Source files stay untouched. Conflicting names and unsafe output
+symlinks fail preflight. Publication happens one file at a time. An interrupted
+job can leave an empty destination or a missing or stale manifest. Inspect the
+files before retrying with overwrite enabled.
+
+## Benchmark a Mac
+
+Run this on your MacBook Pro to compare software job and
+thread counts and request a separate hardware-only VideoToolbox trial.
 
 ```bash
-./tapeshift.sh verify "/Volumes/Archive/Tape 01" --jobs 2 \
-  --output "$HOME/Desktop/Tape01-audit"
-open "$HOME/Desktop/Tape01-audit/report.html"
+./tapeshift.sh benchmark --videotoolbox --output "$HOME/Desktop/TapeShift-bench-$(date +%Y%m%d-%H%M%S).json"
 ```
 
-The output directory must be new and outside the archive. Verification uses
-one FFmpeg decode pass per media file, plus a file hash read. It reports
-AVI/DV/IDX inventory, exact and approximate video/audio overlaps, integrity
-findings, inferred source associations, and conservative keeper suggestions.
-No cleanup or source deletion is implemented. See [VERIFY.md](VERIFY.md) for
-limits and interpretation.
-
-## Safety
-
-- Neither mode overwrites source files. Transcoding only writes derived MOVs;
-  verification only writes reports and scratch data outside the archive.
-- Dry run does not write output directories or logs.
-- Conflicting source/output names and unsafe output symlinks fail preflight.
-- Outputs use unique temporary files, checked frame counts and durations when
-  available, and audio stream counts before publication. Existing outputs are
-  not replaced unless explicitly requested; existing files skipped by the
-  transcoder have not necessarily passed validation.
-- Publication is atomic per file, not per pair. On filesystems lacking hard
-  links, a no-clobber reservation is used; interruption can leave an empty
-  destination, which must be inspected before explicit overwrite.
-- Originals and sidecars remain the archival source. Keep independently
-  verified backup copies and review flagged ranges before any cleanup.
+The [benchmark](BENCHMARK.md) generates temporary DV clips and leaves production
+settings unchanged. Check the hardware result separately. Availability and
+performance depend on the Mac and FFmpeg build. Local encode timings do not
+measure NAS throughput or verifier speed.
 
 ## Tests
 
@@ -84,4 +106,6 @@ python3 -m unittest discover -s tests -v
 bash -n tapeshift.sh
 ```
 
-See [CHANGELOG.md](CHANGELOG.md) and [LICENSE](LICENSE).
+Synthetic Linux tests cover the software workflow. Real capture, Apple Silicon,
+Windows and NAS validation remain open. See [CHANGELOG.md](CHANGELOG.md) and
+[LICENSE](LICENSE).
