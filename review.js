@@ -42,6 +42,7 @@
 
   const cards = all('.question');
   if (!cards.length) return;
+  const playback = makePlayer();
   const digest = document.querySelector('meta[name="tapeshift-report"]').content;
   const ids = cards.map(c => c.dataset.key);
   const key = 'TapeShift/1/' + digest;
@@ -133,7 +134,9 @@
     const done = count('agree') + count('disagree');
     byId('bar').value = done;
     byId('progress').textContent = done + ' of ' + cards.length + ' decided' + (count('later') ? ' · ' + count('later') + ' later' : '');
+    playback(cards[i]);
     byId('finish').hidden = !finish;
+    byId('choices').hidden = finish;
     byId('undo').disabled = !history.length;
     byId('prev').disabled = i === 0;
     byId('next').disabled = finish || (i === cards.length-1 && nextOpen(i) === i);
@@ -142,9 +145,11 @@
     jump.hidden = finish;
     document.querySelector('.votes').hidden = finish;
     if (finish) {
-      const more = votes.some((_,k) => needsCheck(k));
+      const more = count('pending') || votes.some((_,k) => needsCheck(k));
+      byId('checklist').closest('details').open = true;
       byId('finish').querySelector('h2').textContent = more ? 'Some items need another look.' : 'You’ve reviewed every suggestion.';
-      byId('results').textContent = count('agree')+' agreed · '+count('disagree')+' disagreed · '+count('later')+' for later.';
+      byId('results').textContent = count('agree')+' agreed · '+count('disagree')+' disagreed · '+
+        count('later')+' for later · '+count('pending')+' pending.';
       const flagged = cards.filter((c,k) => c.classList.contains('kind-copy') && votes[k] === 'agree').length;
       byId('followup').textContent = (more ? 'Keep disputed and deferred recordings until you check them. ' : '') +
         (flagged ? 'You flagged ' + flagged + (flagged === 1 ? ' export' : ' exports') +
@@ -154,7 +159,8 @@
       checklist();
     } else {
       const label = suggestion(cards[i]);
-      byId('agree').querySelector('span').textContent = 'Agree · ' + label[0].toLowerCase() + label.slice(1);
+      byId('advice').textContent = 'Suggestion · '+label;
+      byId('agree').setAttribute('aria-label','Agree · '+label);
       for (const action of ['agree','disagree','later'])
         byId(action).setAttribute('aria-pressed', String(votes[i] === action));
     }
@@ -176,7 +182,8 @@
   }
   byId('prev').onclick = () => show(current-1);
   byId('next').onclick = () => show(current+1 === cards.length ? nextOpen(current) : current+1);
-  byId('again').onclick = () => show(Math.max(0,votes.findIndex((_,i) => needsCheck(i))));
+  byId('choices').onclick = () => show(cards.length);
+  byId('again').onclick = () => show(Math.max(0,votes.findIndex((vote,i) => vote === 'pending' || needsCheck(i))));
   jump.onchange = () => show(jump.selectedIndex);
   byId('undo').onclick = () => {
     if (!history.length) return;
@@ -192,6 +199,7 @@
     data.decisions = cards.map((card,i) => ({
       files:locations(card), suggestion:suggestion(card), decision:votes[i],
       roles:all('.file b',card).map(b => b.textContent),
+      title:card.querySelector('h2').textContent,
       reason:card.querySelector('.why').textContent,
       notes:all('.file small',card).map(el => el.textContent)
     }));
@@ -212,6 +220,7 @@
     if (!file) return;
     event.target.value = '';
     try {
+      if (file.size > 16 * 1024 * 1024) throw Error();
       const data = JSON.parse(await file.text());
       if (!matches(data)) throw Error();
       history.push([current,votes.slice()]);

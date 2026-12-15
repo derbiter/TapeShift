@@ -200,7 +200,7 @@ def _reports(path):
                   key=lambda p: p.stat().st_mtime_ns, reverse=True)
 
 
-def _render(path):
+def _read(path):
     data = json.loads(path.read_text(encoding="utf-8"))
     if not isinstance(data, dict) or data.get("schema") not in (3, 4) or not isinstance(data.get("root"), str):
         raise ValueError("Expected a TapeShift schema 3 or 4 report")
@@ -209,6 +209,11 @@ def _render(path):
         data["previews"] = _reuse(path, data)
     except (OSError, ValueError, KeyError, TypeError, IndexError, AttributeError, ArithmeticError, AssertionError):
         data["previews"] = []
+    return data
+
+
+def _render(path):
+    data = _read(path)
     return data, qc.report_html(data, saved=True)
 
 
@@ -236,7 +241,17 @@ def main(argv=None):
     p.add_argument("report", nargs="?", type=Path, help="report JSON or pilot directory")
     p.add_argument("--output", type=Path, help="new HTML path outside the archive")
     p.add_argument("--open", action="store_true", help="open the generated page on macOS")
+    p.add_argument("--media-root", type=Path, action="append", default=[], metavar="DIR",
+                   help="create private playback excerpts using only this folder (repeatable)")
+    p.add_argument("--choose", action="count", default=0, help="pick a media folder on macOS (repeatable)")
+    import tapeshift_motion as av
+    av.options(p,saved=True)
     args = p.parse_args(argv)
+    av.validate(p,args)
+    if args.av_previews != bool(args.media_root or args.choose):
+        p.error("Enrichment requires --av-previews and one or more --media-root DIR or --choose")
+    if not 0 <= args.previews <= av.MAX_CLIPS:
+        p.error("previews must be between 0 and 24")
     try:
         paths = _reports(Path(os.path.abspath((args.report or default_output()).expanduser())))
         for path in paths:
@@ -249,15 +264,42 @@ def main(argv=None):
         else:
             p.error("No complete TapeShift schema 3 or 4 report found. Pass a report.json or pilot directory.")
         output = _destination(path, args.output, report)
+        if output.exists():
+            raise ValueError("Choose a new HTML file. Existing reviews stay intact.")
+        if args.choose:
+            from tapeshift_pilot import folder
+            args.media_root.extend(folder() for _ in range(args.choose))
+        motion = {}
+        if args.media_root and args.previews:
+            from tapeshift_pilot import outside, select_roots
+            roots = select_roots(args.media_root)
+            outside(roots, output)
+            outside(roots, output.parent/av.FOLDER)
+            motion = av.prepare(report,roots,output.parent,args)
+        elif args.previews and not args.no_cache:
+            motion = av.restore(report,output.parent,args.av_max_mib,args.previews)
+        count = sum(len(entry["samples"]) for entry in motion.values())
+        if not args.previews:
+            report["previews"] = []
+        if motion or not args.previews:
+            page = qc.report_html(report,saved=True,motion=motion)
+        print(f"{count} local playback excerpts.",file=sys.stderr)
         with os.fdopen(os.open(output, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w", encoding="utf-8") as f:
             f.write(page)
         print(f"Using saved scan {path}", file=sys.stderr)
-        count = len(report["previews"])
-        print(f"Reused {count} saved preview{'s' if count != 1 else ''}. No recordings were opened.", file=sys.stderr)
+        stills = len(report["previews"])
+        note = "" if args.media_root else " No recordings were opened."
+        print(f"Reused {stills} saved preview{'s' if stills != 1 else ''}.{note}", file=sys.stderr)
         print(brief(absolute_report(report)), file=sys.stderr)
         print(output)
         if args.open and sys.platform == "darwin":
             subprocess.run(["/usr/bin/open", str(output)], check=True)
+        if args.media_root and args.previews and not count:
+            print("No playback available. The evidence-only review is still usable.", file=sys.stderr)
+            return 1
+    except KeyboardInterrupt:
+        print("Interrupted. Earlier reports are unchanged.", file=sys.stderr)
+        return 130
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         p.error(str(error))
     return 0

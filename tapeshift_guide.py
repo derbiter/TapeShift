@@ -126,7 +126,9 @@ def questions(report):
             files.append(dict(path=n, role=roles[k] if roles else ("Clip " + "AB"[k] if len(names)==2 else "Recording"),
                               tag=color if color in ("red","yellow","conflict") else "", cue=cue,
                               note=note.strip()))
-        priority = (not risk, kind=="copy", not bool(samples), kind!="damage")
+        # Presentation assets can be missing or added later. Keep the same
+        # questions, order and decision IDs for the same comparison evidence.
+        priority = (not risk, kind=="copy", kind!="damage")
         cards.append(dict(kind=kind, label=label, title=title, reason=reason, files=files,
                           pair=index, samples=samples, priority=priority,
                           warning=risk, suggestion=suggestion or ("Keep both" if len(names)==2 else "Keep this file")))
@@ -193,11 +195,11 @@ def questions(report):
             continue
         if p["type"] == "byte-identical":
             continue
-        choices.append(((not bool(images.get(i)), -p.get("exact_frames",0), -p["frames"]), i))
+        choices.append(((-p.get("exact_frames",0), -p["frames"]), i))
     for _,i in sorted(choices):
         p = pairs[i]
         names = [p["a"],p["b"]]
-        if all(n in addressed for n in names) and not images.get(i) and not flagged.intersection(names):
+        if all(n in addressed for n in names) and not flagged.intersection(names):
             continue
         issue = next((clips[n] for n in names if clips[n]["issues"]),None)
         changed = p.get("mismatch_frames") or p.get("perceptual_mismatch_frames")

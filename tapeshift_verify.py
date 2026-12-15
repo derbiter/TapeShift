@@ -900,7 +900,8 @@ def audit(root, scratch, jobs=1, cache=None, previews=0, *, roots=None, roles=No
         if c.manifest.get("status") in ("invalid", "unresolved", "mismatch"):
             c.issues.append("Manifest: " + c.manifest["detail"])
             recommendations[str(c.path.relative_to(root))] = "Retain: provenance review required"
-    result = dict(schema=3, root=str(root), scope=dict(roots=list(map(str, roots))),
+    from tapeshift_version import VERSION
+    result = dict(schema=3, tapeshift=VERSION, root=str(root), scope=dict(roots=list(map(str, roots))),
                   skipped=skipped, clips=[c.summary(root) for c in clips], audio_matches=audio_matches,
                   sidecars=sidecars, pairs=pairs,
                   recommendations=recommendations, media_changed=False, cache=cache.stats)
@@ -993,10 +994,13 @@ def main(argv=None, pilot=False):
     parser.add_argument("--output", required=not pilot, type=Path, help="local audit folder outside archive")
     parser.add_argument("--jobs", type=int, default=min(2,os.cpu_count() or 1), help="parallel scans")
     parser.add_argument("--previews", type=int, default=6, help=f"HTML preview limit (0 to {MAX_PREVIEWS})")
+    import tapeshift_motion as av
+    av.options(parser)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--resume", action="store_true", help="reuse a previous audit or continue an interrupted scan")
     mode.add_argument("--no-cache", action="store_true", help="skip persistent checkpoints")
     args = parser.parse_args(argv)
+    av.validate(parser,args)
     if args.jobs < 1 or not 0 <= args.previews <= MAX_PREVIEWS:
         parser.error(f"jobs must be positive and previews must be 0 to {MAX_PREVIEWS}")
     if not all(shutil.which(x) for x in ("ffmpeg", "ffprobe")):
@@ -1042,10 +1046,14 @@ def main(argv=None, pilot=False):
             if any((output / name).exists() or (output / name).is_symlink()
                    for name in ("report.json", "report.html")):
                 dest = Path(tempfile.mkdtemp(prefix="run-", dir=output))
-            page = report_html(result)
-            result.pop("previews", None)
+            # Publish the completed evidence first so playback interruptions
+            # can resume from JSON without repeating the archive scan.
             with (dest / "report.json").open("x", encoding="utf-8") as f:
-                json.dump(result, f, indent=2, ensure_ascii=False)
+                json.dump({k:v for k,v in result.items() if k != "previews"},f,indent=2,ensure_ascii=False)
+            motion = {}
+            if not result["skipped"] and result.get("media_changed") is False:
+                motion = av.prepare(result,roots,dest,args,workspace=output)
+            page = report_html(result,motion=motion)
             with (dest / "report.html").open("x", encoding="utf-8") as f:
                 f.write(page)
         from tapeshift_guide import brief
