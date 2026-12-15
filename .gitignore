@@ -27,6 +27,8 @@ tapeshift_encoders_*.txt
 .tapeshift.sqlite3*
 report.html
 report.json
+review-*.html
+TapeShift-review-*.json
 TapeShift-bench-*.json
 *.mov.tapeshift.json
 *.mov.tmp

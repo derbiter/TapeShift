@@ -6,10 +6,9 @@ move, trim, delete or overwrite archive files.
 
 ## Quick start (macOS)
 
-Install Python 3.10 or newer and FFmpeg (including ffprobe; FFmpeg 6+
-recommended). For Homebrew: `brew install python ffmpeg`.
-
-Run from the TapeShift repository:
+Install Python 3.10 or newer and FFmpeg with ffprobe. Use FFmpeg 6+.
+With Homebrew, run `brew install python ffmpeg`. Then run these commands
+from the TapeShift repository.
 
 ```bash
 ./tapeshift.sh verify "/Volumes/Archive/Tape 01" --output "$HOME/Desktop/Tape01-audit"
@@ -35,7 +34,7 @@ Use the same original archive and audit paths. Keep the hidden
   including pairs without overlap. Ctrl+C may wait for active jobs to finish.
   Incomplete work restarts at the clip or comparison level. An abrupt shutdown
   may leave temporary files in the audit directory.
-* Every run re-inventories the folder and reads file bytes for SHA-256.
+* Every scan re-inventories the folder and reads file bytes for SHA-256.
   A matching name, size or modification date alone cannot produce a hit.
   Scanner or FFmpeg build changes invalidate cached analysis. Unreadable
   clips and unresolved decoder errors are retried. Newly required PCM is
@@ -43,8 +42,8 @@ Use the same original archive and audit paths. Keep the hidden
 * The scanner reads manifests again and rebuilds recommendations. Open the
   path printed at completion. If earlier reports exist, new results go into a
   separate `run-*` directory within the original audit directory.
-* The HTML and cache may include private JPEGs, paths and metadata. JSON
-  contains evidence without images. Keep these local. To start a fresh
+* HTML and JSON include absolute paths and metadata. HTML and the cache may
+  include JPEGs. Store all three privately. To start a fresh
   scan with no persistent cache or images, use a new output directory with
   `--no-cache --previews 0`. This still writes both reports. Disabling previews
   on a later run leaves existing images in previous reports and the cache.
@@ -61,8 +60,8 @@ Use the same original archive and audit paths. Keep the hidden
   is a discovery hint, never evidence of identity or capture lineage.
 * Decodes video end to end, hashes unscaled decoded frames, records FFmpeg
   warnings/errors, cadence/count/duration discrepancies, and repeated-frame
-  counts. Builds inexpensive grayscale perceptual fingerprints at each frame;
-  unique triples and independent hash bands propose candidate alignments.
+  counts. Builds grayscale perceptual fingerprints at each frame and uses
+  unique triples and independent hash bands to propose candidate alignments.
 * Reports a primary alignment and up to 256 non-overlapping evidence
   intervals in each same-rate pair. Exact runs take priority. Independent
   decoded runs can reveal an insertion or drop. Uncovered intervals include
@@ -125,10 +124,16 @@ can still be damaged. Listen and inspect each range before making decisions.
 
 ### Reading the HTML report
 
-- Candidate sizes are logical file bytes, not guaranteed reclaimable disk space.
+The [guided review](QC.md) highlights selected checks. Only eligible exports
+get a duplicate suggestion. The full report also lists identical originals,
+missing expected variants and other findings that may have no review card.
+A short or empty queue does not establish uniqueness.
+
+- Candidate sizes count logical file bytes. Reclaimed space may differ.
 - Frame positions are zero-based and ranges end-exclusive.
-- Mismatch ranges are relative to the overlap start; add the respective file's
-  start frame to locate them. Pair detail includes both files' seconds ranges.
+- Mismatch ranges start at the overlap origin. Add each file's start frame
+  after allowing for alternate-frame sampling in 2× comparisons. Pair detail
+  includes both files' time ranges.
 - Exact video comparison is of decoded pixels, not encoded DV packets.
 - A verified manifest confirms recorded file hashes. These records are unsigned.
   Invalid, conflicting or unresolved records block verified coverage for the
@@ -162,10 +167,12 @@ comparisons finish. Stereo 48 kHz 32-bit PCM needs roughly 1.38 GB per hour.
 Scratch is removed on normal exit. Comparisons and cache rows can grow
 quadratically with file count. Start with a small representative tape folder.
 
-Report schema 3 adds scope, per-clip events, audio matches, multiple regions,
-Sony hints and optional Finder results. Cached path-independent comparisons
-are rechecked against new manifest and role evidence. Each scan rehashes
-all selected bytes. Rebuilding a report is independent of writing provenance.
+Schema 4 saves absolute recording and sidecar paths. The saved-scan viewer
+accepts schema 3 and 4 JSON. It reconstructs older paths from the recorded
+scan root where possible. An earlier inventory path without a known root
+stays unresolved. These are locations at scan time. Rebuilding the page with
+`./tapeshift.sh review "$HOME/Desktop/Tape01-audit" --open` leaves the
+original reports and transcode manifests untouched and checks no media.
 
 ## Tests and field validation
 

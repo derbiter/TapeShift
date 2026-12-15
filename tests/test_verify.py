@@ -36,7 +36,7 @@ class UnitTests(unittest.TestCase):
 class MediaTests(unittest.TestCase):
     def test_real_decodes(self):
         with tempfile.TemporaryDirectory() as tmp:
-            base=Path(tmp); root=base/"media"; root.mkdir(); report_dir=base/"report"
+            base=Path(tmp).resolve(); root=base/"media"; root.mkdir(); report_dir=base/"report"
             original=root/"2001-02-03_040506_12345678_interlaced.mov"
             contained=root/"2001-02-03_040506_87654321_interlaced.mov"
             duplicate=root/"copy_interlaced.mov"
@@ -63,7 +63,10 @@ class MediaTests(unittest.TestCase):
                "-c:v","png","-c:a","copy",changed)
             ff("-i",original,"-f","lavfi","-i","sine=frequency=800:sample_rate=48000:duration=5",
                "-map","0:v:0","-map","1:a:0","-c:v","copy","-c:a","pcm_s16le",changed_audio)
-            ff("-f","lavfi","-i","testsrc2=size=720x480:rate=30000/1001:duration=2",
+            # A mostly static test pattern can collapse to one 9x8 signature
+            # after bob deinterlacing. Keep motion visible at fingerprint scale.
+            ff("-f","lavfi","-i","testsrc2=size=720x480:rate=30000/1001:duration=2,"
+               "scroll=horizontal=0.01",
                "-f","lavfi","-i","sine=frequency=773:sample_rate=48000:duration=2",
                "-pix_fmt","yuv411p","-c:v","dvvideo","-c:a","pcm_s16le","-shortest",source)
             source.with_suffix(".IDX").write_bytes(b"sidecar")
@@ -74,28 +77,29 @@ class MediaTests(unittest.TestCase):
             self.assertEqual(v.main([str(root),"--output",str(report_dir)]),0)
             self.assertEqual(before,{p.name:v.digest(p) for p in root.iterdir()})
             data=json.loads((report_dir/"report.json").read_text())
-            self.assertTrue((report_dir/"report.html").exists())
+            self.assertEqual(data["schema"],4)
+            self.assertIn(str(original),(report_dir/"report.html").read_text())
             pairs=data["pairs"]
             self.assertTrue(any(p["type"]=="byte-identical" for p in pairs))
-            bad=next(p for p in pairs if {p["a"],p["b"]}=={original.name,changed.name})
+            bad=next(p for p in pairs if {p["a"],p["b"]}=={str(original),str(changed)})
             self.assertFalse(bad["verified"])
             self.assertIn([40,41],bad["mismatch_frames"])
-            bad_audio=next(p for p in pairs if {p["a"],p["b"]}=={original.name,changed_audio.name})
+            bad_audio=next(p for p in pairs if {p["a"],p["b"]}=={str(original),str(changed_audio)})
             self.assertFalse(bad_audio["verified"])
             self.assertEqual(bad_audio["audio"]["status"],"PCM mismatch or incomplete")
-            self.assertFalse(any(c["candidate"] in (changed.name,changed_audio.name) for c in data["candidates"]))
-            self.assertTrue(any(p["type"]=="2x-rate approximate overlap" and
-                                {p["a"],p["b"]}=={source.name,bob.name} for p in pairs))
-            pair=next(p for p in pairs if {p["a"],p["b"]}=={original.name,contained.name})
+            self.assertFalse(any(c["candidate"] in (str(changed),str(changed_audio)) for c in data["candidates"]))
+            self.assertTrue(any(p["type"]=="2x-rate approximate overlap" and not p["verified"] and
+                                {p["a"],p["b"]}=={str(source),str(bob)} for p in pairs))
+            pair=next(p for p in pairs if {p["a"],p["b"]}=={str(original),str(contained)})
             self.assertEqual(pair["type"],"contained overlap")
             self.assertEqual(pair["exact_frames"],50)
             self.assertEqual(pair["audio"]["status"],"exact PCM")
-            self.assertTrue(any(p["type"]=="partial overlap" and {p["a"],p["b"]}=={original.name,partial.name} for p in pairs))
-            self.assertTrue(any(c["candidate"]==contained.name for c in data["candidates"]))
-            self.assertFalse(any(c["candidate"]==partial.name for c in data["candidates"]))
+            self.assertTrue(any(p["type"]=="partial overlap" and {p["a"],p["b"]}=={str(original),str(partial)} for p in pairs))
+            self.assertTrue(any(c["candidate"]==str(contained) for c in data["candidates"]))
+            self.assertFalse(any(c["candidate"]==str(partial) for c in data["candidates"]))
             self.assertTrue(any(p["status"]=="possible truncated derivative" for p in data["provenance"]))
-            self.assertTrue(any(c["path"]==broken.name and c["issues"] for c in data["clips"]))
-            self.assertEqual(data["sidecars"][0]["path"],source.with_suffix(".IDX").name)
+            self.assertTrue(any(c["path"]==str(broken) and c["issues"] for c in data["clips"]))
+            self.assertEqual(data["sidecars"][0]["path"],str(source.with_suffix(".IDX")))
             self.assertTrue(all(c["keeper"] not in {x["candidate"] for x in data["candidates"]} for c in data["candidates"]))
 
 

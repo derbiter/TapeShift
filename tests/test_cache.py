@@ -126,7 +126,7 @@ class ResumeTests(unittest.TestCase):
         self.assertEqual(resumed["cache"]["hits"], 1)
         self.assertEqual(resumed["cache"]["misses"], 1)
         self.assertEqual(resumed["pairs"][0]["audio"]["status"], "exact PCM")
-        self.assertEqual(resumed["candidates"][0]["candidate"], self.b.name)
+        self.assertEqual(resumed["candidates"][0]["candidate"], str(self.b))
         self.assertEqual(page.parent, self.output)
         self.assertFalse(list(self.output.rglob("*.pcm")))
 
@@ -202,7 +202,7 @@ class ResumeTests(unittest.TestCase):
         results, _ = self.audit("--previews", "0", "--expect", "interlaced", "--expect", "deinterlaced")
         associated = [r for r in results["provenance"] if r.get("status") == "manifest verified"]
         self.assertEqual(len(associated), 2)
-        source = next(r for r in results["provenance"] if r.get("source") == src.name)
+        source = next(r for r in results["provenance"] if r.get("source") == str(src))
         self.assertEqual(source["missing_expected_variants"], ["interlaced"])
         self.assertEqual([c["manifest"]["status"] for c in results["clips"] if c["manifest"]
-                          and "/" in c["path"]], ["verified", "verified"])
+                          and Path(c["path"]).parent != self.root], ["verified", "verified"])

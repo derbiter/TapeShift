@@ -101,7 +101,7 @@ def measure(work, dst, raw, rate, count, size, source_pcm):
                frames=[dict(frame=i,seconds=float(i/rate),psnr=number(p),ssim=s)
                        for i,(p,s) in enumerate(zip(psnr,ssim))],
                audio_equal=pcm(work,dst)==source_pcm,
-               stream=ts.manifest.media(dst.name,dst,video,meta,ts.verify.digest(dst)),
+               stream=ts.manifest.media(str(dst.resolve()),dst,video,meta,ts.verify.digest(dst)),
                chroma="4:2:2",bit_depth=10, average_bitrate=int(meta["format"]["bit_rate"]),
                reference_frames=count,reference_rate=str(rate),cadence_exceptions=cadence,
                interlaced_frames=interlaced,decoder="FFmpeg")
@@ -173,7 +173,7 @@ def run(work, hardware, selected=None):
                     row,images = measure(folder,dst,raw,rate,count,size,audio)
                     row.update(standard=standard,mode=mode,encoder=encoder,dual_export_seconds=elapsed,
                                profile="HQ" if prof=="3" else "Proxy",
-                               source=ts.manifest.media(seed.name,seed,video,meta,ts.verify.digest(seed)))
+                               source=ts.manifest.media(str(seed.resolve()),seed,video,meta,ts.verify.digest(seed)))
                     tags = row["stream"]["video"]
                     expected = "bt470bg" if pal else "smpte170m"
                     row["color_exceptions"] = {key: tags[key] for key in
@@ -194,7 +194,7 @@ def run(work, hardware, selected=None):
                     differences.append([a["standard"],a["profile"],a["mode"],key,
                                         value,b["stream"]["video"][key]])
     method = LIMITS.replace("Generated SD DV only.", "First six seconds, packet-copy excerpt of selected SD DV.") if selected else LIMITS
-    return dict(method=method, hardware_tested=hardware,rows=results,metadata_differences=differences), pictures
+    return dict(method=method, selected_source=str(selected.resolve()) if selected else None, hardware_tested=hardware,rows=results,metadata_differences=differences), pictures
 
 
 def page(report,pictures):
@@ -202,11 +202,15 @@ def page(report,pictures):
     out = ['<!doctype html><meta charset=utf-8><title>TapeShift quality</title>'
            '<style>body{margin:3% auto;width:93%;max-width:1300px;font:16px/1.5 system-ui;'
            'background:#12242d;color:#def}img{width:100%}summary{cursor:pointer;color:#6ee7cc}'
-           'pre{white-space:pre-wrap}h2{margin-top:2em}</style><h1>DV • ProRes comparison</h1>',
-           html.escape(data["method"]), "<h2>Metadata differences</h2>",
+           'pre{white-space:pre-wrap}body{overflow-wrap:anywhere}h2{margin-top:2em}</style><h1>DV • ProRes comparison</h1>',
+           html.escape(data["method"]),
+           ("<p>Selected recording<br><code>"+html.escape(data["selected_source"])+"</code></p>"
+            if data.get("selected_source") else ""), "<h2>Metadata differences</h2>",
            "<pre>"+html.escape(json.dumps(data["metadata_differences"],indent=2))+"</pre>"]
     for r,images in zip(data["rows"],pictures):
         out.append("<h2>"+html.escape(" · ".join(r[k] for k in ("standard","mode","profile","encoder")))+"</h2>")
+        out.append("<p>Temporary test input and output</p><pre>" +
+                   html.escape(r["source"]["path"]+"\n"+r["stream"]["path"])+"</pre>")
         for k in ("psnr","ssim"):
             out.append(f'<p>{k.upper()} · ' + html.escape(str(r[k])) + '</p>')
         out.append(f'<p>Equal PCM {r["audio_equal"]} · {len(r["frames"])} frames · '

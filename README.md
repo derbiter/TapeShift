@@ -2,17 +2,36 @@
 
 TapeShift converts DV and AVI captures into ProRes HQ masters and proxies.
 Its experimental read-only verifier compares original captures and derivatives,
-flags possible damage and shows discrepant frames side by side.
+flags possible damage and guides you through a private, offline review.
 
 ## Requirements
 
-Use Python 3.10+ and FFmpeg/FFprobe 6+ with `prores_ks`. On macOS, run
+Use Python 3.10+. Scanning and transcoding also require FFmpeg and FFprobe.
+Use FFmpeg 6+ with `prores_ks` for software encoding. On macOS, run
 `brew install python ffmpeg`. On Linux, install the equivalent packages.
 The Python code uses the standard library. You can replace `./tapeshift.sh`
 with `python3 tapeshift.py` when that interpreter meets the minimum. The
 launcher checks PATH and common Homebrew locations for a compatible Python.
 
-## Start with a read-only pilot
+## Review an existing scan
+
+On macOS, open the newest readable scan in the default pilot directory.
+
+```bash
+./tapeshift.sh review --open
+```
+
+For a custom audit, use `./tapeshift.sh review "$HOME/TapeShift-audit" --open`
+or pass its `report.json`. On Linux, open the printed HTML path yourself.
+This creates a new page from saved evidence without reading the recordings,
+running FFmpeg or repeating the scan. The archive can stay disconnected.
+
+Compare the frames and check the full paths, then choose **Agree**,
+**Disagree** or **Decide later**. **Save review** downloads your notes.
+Keep these private. They include absolute paths and never trigger cleanup.
+See [visual review](QC.md) for restoring decisions and checking differences.
+
+## Start a read-only pilot
 
 Select folders independently. Keep the audit on local storage outside every
 input. No directory layout or complete set of derivatives is required.
@@ -25,9 +44,9 @@ audit="$HOME/TapeShift-audit"
 ```
 
 Remove `--preflight` to run. Add `--resume` to that command to repeat or
-continue with fresh SHA-256 checks. Open the printed HTML path. See the
-[pilot guide](PILOT.md) for storage planning, multi-folder selection,
-Finder review, working with disconnected volumes and comparing inventories.
+continue with fresh SHA-256 checks. The printed HTML already includes the
+guided review. The [pilot guide](PILOT.md) covers storage planning,
+folder selection, Finder tags, offline review and inventory comparisons.
 
 **Keep originals, sidecars and independent backups.** A candidate is a prompt
 for human review. Matching pixels can hide tape metadata, audio errors and
@@ -114,8 +133,8 @@ files before retrying with overwrite enabled.
 
 ## Benchmark a Mac
 
-Run this on your MacBook Pro to compare software job and
-thread counts and request a separate hardware-only VideoToolbox trial.
+Compare software job and thread counts on your Mac and request a separate
+hardware-only VideoToolbox trial.
 
 ```bash
 ./tapeshift.sh benchmark --videotoolbox --output "$HOME/Desktop/TapeShift-bench-$(date +%Y%m%d-%H%M%S).json"
@@ -137,6 +156,6 @@ bash -n tapeshift.sh
 ```
 
 The tests use disposable synthetic fixtures. A hardware test runs on supported
-macOS hosts and reports a skip elsewhere. Field evidence remains limited to
-selected media and storage. Test your own captures, NLE and backup workflow.
+macOS hosts and reports a skip elsewhere. Validate the workflow on your
+Mac, storage, captures and editing software before relying on it.
 See [CHANGELOG.md](CHANGELOG.md) and [LICENSE](LICENSE).

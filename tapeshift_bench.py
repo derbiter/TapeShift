@@ -35,11 +35,11 @@ def validate(src, reference):
         if (video["codec_name"] != "prores" or actual != (width, height, tag)
                 or video["nb_frames"] != reference["nb_frames"]
                 or video["avg_frame_rate"] != reference["avg_frame_rate"]):
-            raise ValueError(f"Unexpected ProRes profile, dimensions or cadence in {output.name}")
+            raise ValueError(f"Unexpected ProRes profile, dimensions or cadence in {output.absolute()}")
         audio = [s for s in info["streams"] if s["codec_type"] == "audio"]
         if len(audio) != 1 or (audio[0]["codec_name"], audio[0]["channels"],
                                audio[0]["sample_rate"]) != ("pcm_s16le", 2, "48000"):
-            raise ValueError(f"Expected a stereo 48 kHz PCM track in {output.name}")
+            raise ValueError(f"Expected a stereo 48 kHz PCM track in {output.absolute()}")
 
 
 def trial(seed, reference, count, encoder, jobs, threads, decoder=None, filters=None):
@@ -175,7 +175,7 @@ def main(argv=None):
                 with os.fdopen(os.open(page, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600),
                                "w", encoding="utf-8") as out:
                     out.write(qc.page(report,pictures))
-                print(page)
+                print(page.absolute())
         report["suggested_software_flags"] = suggestion(rows)
         if not args.quality_only:
             print("Suggested prores_ks settings", report["suggested_software_flags"] or "unavailable")

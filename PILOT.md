@@ -18,8 +18,9 @@ audit="$HOME/LocalReview"
    `--preflight` to scan and create the audit directory. Use `--jobs 1` for
    slow mounts. The displayed ETA estimates remaining files from the average
    so far. Large clips, comparison and preview time can dominate.
-2. Open the printed report. The cache, temporary PCM, HTML, thumbnails and
-   JSON are private. Use a local, access-controlled parent directory.
+2. Open the printed HTML report to [review the findings](QC.md). Store
+   reports, decisions, thumbnails, cache and temporary PCM in a private
+   location. Reports and exported decisions include absolute paths.
 3. Add `--resume` to repeat with the same roots and output. To compare against
    the initial report, also pass `--compare-report "$audit/report.json"`.
    Read the new report path from stdout. Prior reports remain in place.
@@ -45,6 +46,29 @@ On macOS the optional default pilot output is
 `~/.local/share`. Set `--output` for a different local workspace. Choose a
 new directory for each independent selection. A matching cache verifies
 the selected roots on resume. The CLI never guesses a replacement drive.
+
+## Reopen a pilot with the archive disconnected
+
+Use `./tapeshift.sh review --open` for the default pilot. For the custom
+audit above, choose the latest scan or select a specific one.
+
+```bash
+./tapeshift.sh review "$audit" --open
+./tapeshift.sh review "$audit/report.json" --output "$audit/first-review.html"
+```
+
+TapeShift looks for schema 3 or 4 `report.json` in the audit directory
+and its immediate `run-*` folders, newest modification time first. Check
+the selected path in the terminal. Unreadable or incompatible reports can
+be skipped. Use only trusted reports.
+A saved scan may still have gaps in coverage. Keep everything if the report
+indicates an incomplete scan.
+
+Review writes a new `review-*.html` beside the selected JSON unless you
+request a new HTML filename in an existing directory outside the archive.
+On macOS, `--open` launches the page. Otherwise open the printed path.
+The page reflects the original scan. Use `--resume` on the pilot command
+with storage connected to check current files and Finder tags again.
 
 ## Space and recovery
 

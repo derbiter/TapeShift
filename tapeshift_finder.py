@@ -56,7 +56,7 @@ def read(path):
     try:
         return parse(attribute(path, TAGS), attribute(path, LEGACY))
     except OSError as exc:
-        return dict(status="inaccessible", reason=str(exc))
+        return dict(status="inaccessible", read_error=str(exc))
     except (ValueError, TypeError, OverflowError, IndexError, RecursionError, plistlib.InvalidFileException):
         return dict(status="malformed")
 

@@ -19,6 +19,7 @@ import sys
 import tempfile
 
 import tapeshift_pilot as scope
+from tapeshift_paths import absolute_report
 from tapeshift_cache import Cache, fingerprint, workspace
 from tapeshift_dv import analyze as analyze_dv
 from tapeshift_manifest import verify_records
@@ -837,7 +838,7 @@ def audit(root, scratch, jobs=1, cache=None, previews=0, *, roots=None, roles=No
                 cache.stats["hits" if hit else "misses"] += 1
                 eta = (monotonic()-start)*(len(media)-completed)/completed
                 print(f"{'Reused' if hit else 'Scanned'} {completed}/{len(media)}: "
-                      f"{media[i].relative_to(root)} (ETA ~{eta:.0f}s)", file=sys.stderr,flush=True)
+                      f"{media[i]} (ETA ~{eta:.0f}s)", file=sys.stderr,flush=True)
         finally:
             for future in pending:
                 future.cancel()
@@ -907,7 +908,7 @@ def audit(root, scratch, jobs=1, cache=None, previews=0, *, roots=None, roles=No
     tapeshift_review.explain(result)
     if previews:
         preview_key = fingerprint(digest(Path(__file__).with_name("tapeshift_qc.py")), previews,
-                                  [(name, c.cache_key, c.dv) for name,c in lookup.items()], pairs)
+                                  [(name, c.cache_key, c.dv, c.variant, c.issues) for name,c in lookup.items()], pairs)
         saved = cache.get("previews", preview_key)
         if saved is None:
             add_previews(result, root, previews)
@@ -973,7 +974,7 @@ def audit(root, scratch, jobs=1, cache=None, previews=0, *, roots=None, roles=No
         result["finder"] = tapeshift_finder.validate(result, root)
     result["summary"] = tapeshift_review.summary(result)
     result["elapsed_seconds"] = monotonic()-start
-    return result
+    return absolute_report(result)
 
 
 def main(argv=None, pilot=False):
@@ -1029,8 +1030,10 @@ def main(argv=None, pilot=False):
             result["scope"].update(budget)
             if args.compare_report:
                 import tapeshift_review
-                prior = json.loads(args.compare_report.read_text(encoding="utf-8"))
                 try:
+                    prior = absolute_report(json.loads(args.compare_report.read_text(encoding="utf-8")))
+                    if not prior.get("root"):
+                        raise ValueError("Prior inventory has no scan root")
                     result["inventory_changes"] = tapeshift_review.changes(prior, result)
                     result["prior_content_links"] = tapeshift_review.links(prior, result)
                 except (KeyError, TypeError, AttributeError) as exc:
@@ -1045,6 +1048,8 @@ def main(argv=None, pilot=False):
                 json.dump(result, f, indent=2, ensure_ascii=False)
             with (dest / "report.html").open("x", encoding="utf-8") as f:
                 f.write(page)
+        from tapeshift_guide import brief
+        print(brief(result), file=sys.stderr)
         print(dest / "report.html")
         if result["skipped"]:
             return 1

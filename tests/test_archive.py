@@ -44,6 +44,16 @@ class TagTests(unittest.TestCase):
         with patch.object(finder,"attribute",side_effect=PermissionError):
             self.assertEqual(finder.read(Path("x"))["status"],"inaccessible")
 
+    def test_inaccessible_tags_do_not_abort_report(self):
+        clip = dict(path="capture.avi", issues=[], variant="source")
+        report = dict(clips=[clip], candidates=[], pairs=[])
+        with patch.object(finder, "attribute", side_effect=PermissionError("Denied")):
+            result = finder.validate(report, Path("."))
+        self.assertEqual(result["counts"], {"inaccessible": 1, "unresolved": 1})
+        row = result["rows"][0]
+        self.assertEqual(row["reason"], "inaccessible")
+        self.assertEqual(row["read_error"], "Denied")
+
     def test_warning_order_and_escape(self):
         clips = [dict(path=name,issues=issues,variant="source") for name,issues in
                  (("yellow",["STA"]),("red",[]),("other",[]))]
@@ -232,6 +242,10 @@ class ArchiveTests(unittest.TestCase):
         with patch.object(finder,"read",side_effect=[dict(status=x) for x in ("yellow","red")]):
             first=self.run_scan()
         self.assertEqual(len(first["scope"]["roots"]),2)
+        paths = {str(self.clip),str(self.copy)}
+        self.assertEqual(set(first["recommendations"]),paths)
+        self.assertEqual({r["path"] for r in first["finder"]["rows"]},paths)
+        self.assertEqual({p["path"] for r in first["finder"]["rows"] for p in r["peers"]},paths)
         self.assertEqual(len(first["clips"]),2)
         self.assertEqual(len(first["clips"][0]["audio"]),2)
         self.assertTrue(first["clips"][0]["audio"][1]["digital_silence_samples"])
@@ -252,6 +266,22 @@ class ArchiveTests(unittest.TestCase):
         self.assertEqual(first["candidates"],second["candidates"])
         self.assertEqual(len(second["clips"]),2)
         self.assertEqual({r["hash_type"] for r in second["prior_content_links"]},{"file","PCM"})
+        for row in second["prior_content_links"]:
+            self.assertEqual({row["previous"],row["current"]},{str(self.clip),str(self.copy)})
+
+    def test_compare_legacy_report_uses_its_disconnected_root(self):
+        old = self.base/"offline"
+        prior = self.base/"old.json"
+        saved = dict(schema=3, root=str(old), sidecars=[], clips=[
+            dict(path=self.clip.name, sha256=verify.digest(self.clip), bytes=self.clip.stat().st_size)])
+        prior.write_text(json.dumps(saved))
+        result = self.run_scan("--compare-report", str(prior))
+        previous = str(old/self.clip.name)
+        self.assertEqual({r["previous"] for r in result["prior_content_links"]}, {previous})
+        change, = result["inventory_changes"]
+        self.assertEqual(change["previous"], previous)
+        self.assertEqual(set(change["matches"]), {str(self.clip), str(self.copy)})
+        self.assertFalse(old.exists())
 
     def test_output_under_second_root_and_root_link(self):
         with self.assertRaises(SystemExit):
@@ -273,8 +303,11 @@ class ArchiveTests(unittest.TestCase):
         manifest.sidecar(self.copy).write_text(json.dumps(meta))
         with patch.object(finder,"read",return_value=dict(status="untagged")):
             result=self.run_scan()
-        record=next(c["manifest"] for c in result["clips"] if c["path"].startswith("two/"))
+        record=next(c["manifest"] for c in result["clips"] if c["path"]==str(self.copy))
         self.assertTrue(record["relocated"])
+        self.assertEqual(record["record"]["source"]["path"],str(self.a/"new.avi"))
+        self.assertEqual(record["record"]["derivative"]["path"],str(self.copy))
+        self.assertEqual(json.loads(manifest.sidecar(self.copy).read_text()),meta)
         self.assertEqual(record["status"],"verified")
 
     def test_mutation_blocks_recommendations(self):

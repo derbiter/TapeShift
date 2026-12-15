@@ -101,6 +101,6 @@ class DVChecks(unittest.TestCase):
             first = report["previews"][0]
             self.assertIn("video_sta", first["reason"])
             self.assertEqual([(v["path"], v["frame"]) for v in first["views"]],
-                             [("b.dv", 20), ("a.dv", 20)])
+                             [(str(root / "b.dv"), 20), (str(root / "a.dv"), 20)])
             self.assertTrue(first["views"][1]["jpeg"])
             self.assertEqual(data, damaged.read_bytes())

@@ -34,7 +34,7 @@ def positive(value):
 
 def parser():
     p = argparse.ArgumentParser(description=__doc__,
-        epilog="Use verify --help for archive audits or benchmark --help for local performance tests.")
+        epilog="Use verify for archive audits, review to open a saved scan or benchmark for performance tests.")
     p.add_argument("root", nargs="?", type=Path, help="source folder; prompt if omitted")
     p.add_argument("--retry", type=Path, help="one source path per line (legacy format)")
     p.add_argument("--jobs", type=positive, default=max(1,min(4,(os.cpu_count() or 2)//2)))
@@ -352,6 +352,9 @@ def main(argv=None):
     argv=list(sys.argv[1:] if argv is None else argv)
     if argv and argv[0] in ("verify", "--verify", "pilot"):
         return verify.main(argv[1:], pilot=argv[0] == "pilot")
+    if argv and argv[0] == "review":
+        import tapeshift_rerender
+        return tapeshift_rerender.main(argv[1:])
     if argv and argv[0] == "benchmark":
         import tapeshift_bench
         return tapeshift_bench.main(argv[1:])

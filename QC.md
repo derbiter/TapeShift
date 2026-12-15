@@ -1,55 +1,68 @@
 # Visual review
 
-Start with the recording totals and Finder warnings. Search the evidence
-tables by filename or issue and select a column header to sort. Expanding
-a same-rate comparison shows one timeline per recording. Teal spans are
-matching runs. Gray spans are unverified. Orange marks estimated encoded
-DV event locations when counts agree. Very short events can be subpixel.
-Use the numeric frame and sample coordinates for precise review.
-The HTML contains its own styles, a fixed local script allowed by a content
-security hash, and embedded images. Evidence is readable without JavaScript.
+Open the HTML printed by `pilot` or `verify`. To rebuild an older report,
+use `./tapeshift.sh review --open` for the default pilot or pass an audit
+directory or `report.json` as described in the [pilot guide](PILOT.md).
+This uses saved evidence only. Drives can remain offline.
 
-The verifier embeds up to six review examples in the local HTML report.
-Use `--previews N` (0 to 48) to adjust the limit. Zero skips thumbnail generation.
+## Work through the suggestions
 
-```bash
-./tapeshift.sh verify "/Volumes/Archive/Tape 01" --previews 8 --output "$HOME/Desktop/Tape01-audit"
-```
+1. Check the paths and Finder tags. Use **Copy path** to locate a recording
+   in your editor or file manager. If the browser selects the path instead,
+   copy it manually. A time or frame cue points to a place to start.
+2. Compare the samples. Use the arrows for other saved frames, **Enlarge**
+   for a larger view or **Highlight changes** for an approximate overlay.
+   Orange marks strong differences in the second of two equal-sized JPEGs.
+   Scaling and compression can hide or introduce changes. Always inspect the
+   original frames at full resolution and listen to each audio track.
+3. Choose **Agree**, **Disagree** or **Decide later**. **Undo** reverses a
+   choice. Use the menu to revisit an item or review deferred items from the
+   summary. **Flag A as a duplicate** means the files are byte-identical.
+   **Flag A as covered** means B contains the checked picture and sound
+   from A. Both choices record an opinion only. Decisions never
+   change recordings, Finder tags or keeper recommendations.
+4. Choose **Save review** before closing. The browser downloads a
+   `TapeShift-review-*.json` containing absolute paths, reasons, suggestions
+   and decisions. **Load review** restores choices only for the same report
+   and matching list of suggestions. A new scan or a changed list needs a
+   fresh review. The page also tries to save choices in this browser.
+   Local storage may be disabled or unavailable on a new page.
 
-- **Possible recovery** prioritizes a DV video marker between two matching
-  runs when the matching runs imply the same local offset and the peer lacks
-  reported markers in that interval. Unequal gaps have no automatic frame
-  pairing. An apparent match can still contain concealed pixels.
-- **Visual difference** shows the first frame of a range where the small
-  grayscale fingerprints differ beyond the comparison threshold. When a
-  pair has no such ranges, **Pixel hash difference** shows a decoded pixel
-  mismatch. Compression and deinterlacing can change both tests.
-- Each pair gets a turn before another range from the same pair is shown.
-  Short visual differences get priority. **Overlap evidence** links to the
-  matching ranges and audio checks. Audio-only differences have no picture
-  samples. The frame review is a sample and can omit differences.
-- Frame numbers start at zero in the decoded output of each file. Times
-  approximate elapsed time from the nominal frame rate. Use the frame numbers
-  to locate exact discrepancies. For 2× comparisons, the faster file advances
-  by two frames per step and retains the detected field phase.
-- A **DV** example uses the encoded DV frame number as an estimate when the
-  number of DV frames agrees with the decoded count. If a same-rate overlap
-  covers that frame, TapeShift also shows the first aligned counterpart
-  without reported issues. A decoder can conceal the damage in the displayed
-  picture. Check neighboring frames as alignment can shift in damaged streams.
+The HTML embeds its script, styles and available pictures. No server or extra
+libraries are needed. Without JavaScript you can read all suggestions and
+expand the evidence, but interactive comparison and decision controls need it.
+Keep reports, downloads and browser data private.
 
-FFmpeg reads each selected file from the beginning up to the last selected
-frame in one pass when fresh previews are needed. Each clip gets up to 180
-seconds. If a file is unreadable, an extraction times out or the frame count
-returned is unexpected, that file's previews are marked unavailable. Frame
-selection and thumbnail failures never change keeper decisions.
+## Check the evidence
 
-The standalone report embeds compressed JPEG images. Open the original files
-at full resolution and check audio, metadata and independent backups before
-cleanup. Treat the report and its cache as private copies of archive material.
+Use **See evidence** for a pair or open **Full report and technical evidence**
+for the complete inventory. Search by path or issue and select a table header
+to sort. The guide groups selected findings and may omit some comparisons.
+A duplicate suggestion applies only to a verified, same-variant export.
+Keep original captures, sidecars and independent backups.
 
-A resumed scan may reuse cached previews. Setting `--previews 0` affects
-only the new report and leaves earlier reports and caches intact. To avoid
-retaining thumbnails and persistent scan data for a new audit, use
-`--previews 0 --no-cache` with a fresh output directory. The JSON report
-omits the JPEGs.
+On same-rate timelines, teal marks matching runs, gray unverified intervals
+and orange estimated DV issue locations. Short events can be too small to
+see. Use the numeric ranges. Frames start at zero and times are approximate.
+For 2× comparisons, each step advances two frames on the faster side.
+
+## Preview limits
+
+A fresh scan selects up to six examples by default. Set `--previews N`
+from 0 to 48 on `pilot` or `verify`. Zero omits new images. Add `--no-cache`
+in a fresh audit to avoid persistent checkpoints. Previous reports and cached
+images remain intact.
+
+- Selection favors DV video or structural markers and short differences.
+  Samples may show the first and last changed frames and neighbors around
+  a two-frame change. Audio-only issues have no picture samples.
+- DV positions and counterparts are estimates. Matching runs on both sides
+  of an equal-length gap can suggest alignment. Unequal gaps do not support
+  automatic frame pairing. Decoders can conceal damage.
+- FFmpeg reads through the last requested frame once per clip, with a
+  180-second limit per clip. Failed extraction leaves a preview unavailable.
+  Preview availability and the overlay do not affect verification.
+- Scan JSON contains no images. Keep `report.html` beside `report.json` so
+  `review` can reuse matching embedded JPEGs. A missing or mismatched page,
+  or one larger than 128 MiB, can leave a text-only review. Reopening never
+  extracts new frames.

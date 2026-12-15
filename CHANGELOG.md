@@ -3,7 +3,9 @@
 ## Unreleased (draft)
 - Multi-root pilots with storage preflight, optional Finder validation and prior inventory comparisons.
 - Multiple decoded matching regions, PCM landmarks, DV timecode checks and experimental Sony index hints.
-- Searchable offline evidence, timelines and scope-aware derivative expectations. Report schema 3.
+- Guided offline review with saved decisions, sampled frame comparisons and optional change highlighting.
+- `review --open` rebuilds a page from schema 3 or 4 evidence without rescanning. New schema 4 reports use absolute paths.
+- Searchable evidence, timelines and scope-aware derivative expectations.
 - Optional hardware-only VideoToolbox ProRes, guarded automatic fallback, explicit 10-bit conversion and validated color tags.
 - Version 2 records with encoder decisions, stream details and hash-based source relocation. Version 1 remains readable.
 - Synthetic NTSC/PAL quality matrices and optional isolated SD DV excerpts with frame metrics and private images.
@@ -19,6 +21,6 @@
 ## v1.3.1 - 2025-08-03
 ### Added
 - Interactive tape format prompt (MiniDV, Hi8, PAL) for automatic color metadata.
-- `--color-profile` flag to skip the prompt: `minidv`, `hi8`, or `pal`.
+- Use `--color-profile` with `minidv`, `hi8` or `pal` to skip the prompt.
 ### Improved
 - PAL encodes retry automatically with `smpte170m` if `bt470bg` color tags are rejected by the encoder.

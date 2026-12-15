@@ -22,7 +22,7 @@ def _frames(root, name, indices):
     positions = sorted(indices)
     selector = "+".join(f"eq(n,{i})" for i in positions)
     # Use display aspect ratio for non-square DV pixels and bound the output dimensions.
-    vf = (f"select='{selector}',scale=w='min(432,288*dar)':h='min(288,432/dar)':"
+    vf = (f"select='{selector}',scale=w='min(1024,576*dar)':h='min(576,1024/dar)':"
           "flags=lanczos,setsar=1")
     # Repeated-message summaries omit the diagnostic being repeated. Request
     # each line so only the known DV concealment warning can be tolerated.
@@ -45,49 +45,128 @@ def _frames(root, name, indices):
 
 
 def _candidates(report, clips, limit):
-    # Give each pair a turn before sampling a second discrepancy in the same pair.
+    """Rank DV evidence, localized changes, context, then cross-format examples."""
+    def endpoints(start, end):
+        if end - start == 1:
+            yield start, ""
+        elif end > start:
+            yield start, f" · first of {end-start} frames"
+            yield end-1, f" · last of {end-start} frames"
+
+    def changes(pair, comparable):
+        # A visual difference is a subset of a pixel-hash difference. Keep
+        # separate short hash-only runs, without showing the same change twice.
+        visual = pair.get("perceptual_mismatch_frames", [])
+        hashes = pair.get("mismatch_frames", [])
+        if not comparable or not hashes:
+            for start, end in visual:
+                yield start, end, True, False
+            return
+        i = 0
+        for start, end in hashes:
+            if i == len(visual) or visual[i][0] >= end:
+                yield start, end, False, True
+            while i < len(visual) and visual[i][0] < end:
+                x, y = visual[i]
+                yield x, y, True, (start, end) == (x, y)
+                i += 1
+
+    def markers(dv):
+        # The detailed event list can be capped before a later DV marker.
+        if dv.get("ranges"):
+            for kind in ("video_sta", "dif_structure"):
+                for start, end in dv["ranges"].get(kind, []):
+                    yield kind, start, end
+        else:
+            for e in dv.get("events", []):
+                if e["kind"] in ("video_sta", "dif_structure"):
+                    yield e["kind"], e["frame"], e["frame"]+1
+
+    marked = {}
+    for name, clip in clips.items():
+        dv = clip.get("dv") or {}
+        if dv.get("frames_checked") == clip["frames"] and dv.get("status") != "incomplete":
+            runs = nsmallest(limit, markers(dv), key=lambda r: (r[0] != "video_sta", r[2]-r[1]))
+            if runs:
+                marked[name] = runs
+    peers = defaultdict(list)
+    bracketed = set()
     for number, pair in enumerate(report["pairs"]):
+        a, b = (clips[pair[s]] for s in "ab")
         if pair.get("type") == "multiple matching regions":
-            # A single best offset can point at the wrong scene after an edit.
-            # Compare only gaps where both flanking runs imply the same offset.
+            # An edit invalidates a global offset. Only use the local mapping
+            # from matching runs on both sides of an equal-length gap.
             for rank, event in enumerate(pair.get("recovery_review", [])):
                 if (event.get("mapping") != "flanking offset" or event.get("peer_markers")
                         or event.get("kind") != "video_sta"):
                     continue
-                refs = [(pair[event["affected"]],event["affected_ranges"][0][0]),
-                        (pair[event["inspect"]],event["inspect_ranges"][0][0])]
-                yield (-1,False,rank,number), "Possible recovery · check both captures", number, refs
+                name, peer = pair[event["affected"]], pair[event["inspect"]]
+                for (start, end), (target, stop) in zip(event["affected_ranges"], event["inspect_ranges"]):
+                    if end-start != stop-target:
+                        continue
+                    for frame, label in endpoints(start, end):
+                        refs = [(name, frame), (peer, target+frame-start)]
+                        bracketed.add(refs[0])
+                        reason = "Possible recovery · DV video_sta · estimated from flanking runs"
+                        yield (int(event.get("other_issues", False)), rank), reason + label, number, refs
             continue
-        ranges = pair.get("perceptual_mismatch_frames") or pair.get("mismatch_frames", [])
-        if not ranges:
+
+        same_kind = a["variant"] == b["variant"] and "comparison_rate" not in pair
+        if same_kind and marked:
+            # Keep a list per flagged clip instead of rescanning all pairs
+            # for every marker. A derivative cannot stand in for a DV capture.
+            for here, other in (("a", "b"), ("b", "a")):
+                clip, peer = clips[pair[here]], clips[pair[other]]
+                if (pair[here] in marked and not peer["issues"]
+                        and peer.get("dv", {}).get("status") not in ("incomplete", "review", "unsupported")
+                        and Fraction(clip["rate"]) == Fraction(peer["rate"])):
+                    peers[pair[here]].append((number, here, other))
+
+        comparable = same_kind and pair.get("same_video_format", True)
+        # Compression and deinterlacing alone can change every pixel hash.
+        runs = nsmallest(limit, changes(pair, comparable), key=lambda r: (r[1]-r[0], not r[2]))
+        if not runs:
             continue
-        reason = "Visual difference" if pair.get("perceptual_mismatch_frames") else "Pixel hash difference"
-        rate = Fraction(pair.get("comparison_rate") or clips[pair["a"]]["rate"])
-        steps = [int(Fraction(clips[pair[side]]["rate"]) / rate) for side in "ab"]
-        for rank, (start, end) in enumerate(ranges[:limit]):
-            refs = [(pair[s], pair[s+"_start"] + start * step) for s, step in zip("ab", steps)]
-            priority = (rank, not pair.get("perceptual_mismatch_frames"), end - start, number)
-            yield priority, reason, number, refs
-    for clip in clips.values():
-        dv = clip.get("dv") or {}
-        if dv.get("frames_checked") != clip["frames"] or dv.get("status") == "incomplete":
-            continue
-        for rank, event in enumerate(dv.get("events", [])[:limit]):
+        rate = Fraction(pair.get("comparison_rate") or a["rate"])
+        steps = [int(Fraction(clip["rate"]) / rate) for clip in (a, b)]
+
+        def views(frame):
+            return [(pair[s], pair[s+"_start"] + frame * step) for s, step in zip("ab", steps)]
+
+        # Find short runs anywhere in a recording, even after a long leading gap.
+        # Give each comparable pair a turn before sampling another run.
+        for rank, (start, end, visual, context) in enumerate(runs):
+            reason = "Visual difference" if visual else "Pixel hash difference"
+            reason += " · alternate-frame estimate" if "comparison_rate" in pair else " · estimated alignment"
+            tier = 5 if not comparable else 2 if end-start <= 2 else 3
+            for i, (frame, label) in enumerate(endpoints(start, end)):
+                yield (tier, rank, i, end-start, not visual, number), reason + label, number, views(frame)
+            if context and end-start == 2 and pair.get("exact_frames"):
+                for frame, side in ((start-1, "before"), (end, "after")):
+                    if 0 <= frame < pair["frames"]:
+                        label = f"Context · matching pixel hashes {side} the two-frame difference"
+                        yield (4, rank, number), label, number, views(frame)
+
+    for name, runs in marked.items():
+        for rank, (kind, start, end) in enumerate(runs):
             # Raw DV and decoded frame counters can diverge even with equal totals.
-            reason = f"DV {event['kind']} · expected frame"
-            name, frame = clip["path"], event["frame"]
-            refs, number = [(name, frame)], None
-            for i, pair in enumerate(report["pairs"]):
-                if ("comparison_rate" in pair or pair.get("type") == "multiple matching regions"
-                        or name not in (pair["a"], pair["b"])):
+            for frame, label in endpoints(start, end):
+                reason = f"DV {kind} · expected frame{label}"
+                refs, number = [(name, frame)], None
+                best = None
+                for i, here, other in peers[name]:
+                    pair = report["pairs"][i]
+                    offset = frame - pair[here + "_start"]
+                    if 0 <= offset < pair["frames"]:
+                        score = (pair.get("same_video_format", True), pair.get("exact_frames", 0), pair["frames"])
+                        if best is None or score > best:
+                            best, number = score, i
+                            refs[1:] = [(pair[other], pair[other + "_start"] + offset)]
+                if number is not None:
+                    reason += " · estimated counterpart"
+                elif refs[0] in bracketed:
                     continue
-                here, other = ("a", "b") if pair["a"] == name else ("b", "a")
-                offset = frame - pair[here + "_start"]
-                if 0 <= offset < pair["frames"] and not clips[pair[other]]["issues"]:
-                    refs.append((pair[other], pair[other + "_start"] + offset))
-                    number = i
-                    break
-            yield (rank, False, 0, len(report["pairs"])), reason, number, refs
+                yield (int(number is None), rank, kind != "video_sta"), reason, number, refs
 
 
 def _selections(report, clips, limit):
@@ -153,17 +232,137 @@ def _table(headers, rows):
     return f'<div class="scroll"><table><thead><tr>{heads}</tr></thead><tbody>{data}</tbody></table></div>'
 
 
-def _preview(preview):
-    pair = preview["pair"]
-    link = f'<a href="#pair-{int(pair)}">Overlap evidence ↓</a>' if pair is not None else ""
-    parts = [f'<article><header><strong>{_escape(preview["reason"])}</strong>{link}</header><div class="views">']
-    for v in preview["views"]:
-        label = f'{v["path"]} · frame {v["frame"]}'
-        image = (f'<img alt="{_escape(label)}" loading="lazy" src="data:image/jpeg;base64,{_escape(v["jpeg"])}">'
+def _preview(preview, files=None):
+    views = preview["views"]
+    if files:
+        order = [f["path"] for f in files]
+        views = sorted(views, key=lambda v: order.index(v["path"]) if v["path"] in order else 2)
+    reason = preview["reason"]
+    if "video_sta" in reason or "dif_structure" in reason:
+        reason = "Possible tape damage · expected frame"
+    elif "Context" in reason:
+        reason = "Matching frame nearby"
+    elif "Pixel hash" in reason:
+        reason = "Pixels differ · check the full recording"
+    elif "Visual difference" in reason:
+        reason = "Different frames · estimated alignment"
+    parts = ['<div class="sample"><div class="views">']
+    for i,v in enumerate(views):
+        path = _escape(v["path"])
+        frame = int(v["frame"])
+        image = (f'<img alt="{path} · frame {frame}" loading="lazy" data-review-path="{path}" '
+                 f'data-review-frame="{frame}" src="data:image/jpeg;base64,{_escape(v["jpeg"])}">'
                  if v.get("jpeg") else '<div class="missing">Preview unavailable</div>')
-        parts.append(f'<figure>{image}<figcaption>{_escape(v["path"])}<br>'
-                     f'<b>Frame {_escape(v["frame"])}</b> · {_time(v["seconds"])}</figcaption></figure>')
-    return "".join(parts) + "</div></article>"
+        caption = f'<b>Frame {frame}</b> · {_time(v["seconds"])}'
+        if not files:
+            caption += '<br>' + path
+        parts.append(f'<figure><div class="screen">{image}</div><figcaption>'
+                     f'<strong>{"AB"[i]}</strong> {caption}</figcaption></figure>')
+    parts.append(f'</div><div class="sample-note">{_escape(reason)}</div></div>')
+    return "".join(parts)
+
+
+def _path(file):
+    tag = file["tag"]
+    indicator = f'<span class="tag {tag}">Finder · {tag}</span>' if tag else ""
+    when = f'<small>{_escape(file["cue"])}</small>' if file["cue"] else ""
+    note = f'<small class="issue">{_escape(file["note"])}</small>' if file["note"] else ""
+    return (f'<div class="file"><div><b>{_escape(file["role"])}</b>{indicator}'
+            '<button type="button" class="copy interactive">Copy path</button></div>'
+            f'<code class="location">{_escape(file["path"])}</code>{when}{note}</div>')
+
+
+def _question(item, index, previews):
+    samples = item["samples"]
+    number = item["pair"]
+    flags = ' · Check Finder tag' if item['warning'] and 'Finder' not in item['label'] else ''
+    link = (f'<a href="#pair-{int(number)}">See evidence</a>' if number is not None
+            else '<a href="#audio">See audio matches</a>' if item["label"] == "Shared sound"
+            else '<a href="#integrity">See file checks</a>')
+    identity = [item["suggestion"], item["files"], number, item["kind"], item["reason"]]
+    key = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
+    text = [f'<article class="question kind-{item["kind"]}" id="item-{index}" data-key="{key}">',
+            f'<header><strong class="category">{_escape(item["label"]+flags)}</strong>{link}</header>',
+            f'<h2>{_escape(item["title"])}</h2><p class="why">{_escape(item["reason"])}</p>']
+    if samples:
+        text.append('<div class="compare">')
+        text.extend(_preview(previews[i],item["files"]) for i in samples)
+        text.append('<div class="tools interactive">')
+        if len(samples)>1:
+            text.append('<button class="back-frame" aria-label="Previous sample">‹</button>'
+                        f'<span class="frame-count">1 / {len(samples)}</span>'
+                        '<button class="next-frame" aria-label="Next sample">›</button>')
+        text.append('<button class="highlight" aria-pressed="false">Highlight changes</button>'
+                    '<button class="enlarge" aria-pressed="false">Enlarge</button></div>'
+                    '<small class="explain" role="status"></small></div>')
+    elif (item["kind"] != "copy" and len(item["files"]) > 1
+          and "sound" not in item["label"].lower() and "Finder" not in item["label"]):
+        text.append('<p class="notice">No paired preview saved. Open the files below to compare them.</p>')
+    text.append('<div class="paths">' + "".join(_path(f) for f in item["files"]) + '</div>')
+    text.append(f'<div class="decision"><strong>Suggestion</strong> <span class="suggestion">'
+                f'{_escape(item["suggestion"])}</span></div></article>')
+    return "".join(text)
+
+
+_UP = ('<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" '
+       'stroke-width="1.9" stroke-linejoin="round" aria-hidden="true"><path d="M7 10V21H3V10Z'
+       'M7 10C10 8 11 5 12 2C15 2 16 4 14 9H20Q22 9 21 12L19 19Q18 21 16 21H7"/></svg>')
+
+
+def _guide(report, items, saved):
+    total = len(items)
+    copies = sum(it["kind"]=="copy" for it in items)
+    keep = total - copies
+    count = len(report["clips"])
+    stat = f'{count} recording{"s" if count != 1 else ""}'
+    if saved:
+        stat += " · Saved scan"
+    if report.get("demo") or report.get("sample"):
+        stat += " · Synthetic example"
+    title = "Review your recordings" if total else "Keep your recordings"
+    out = ['<header class="brand" id="review"><div><span class="tape" aria-hidden="true"></span>TapeShift</div>',
+           f'<span>{stat}</span><a href="#technical">Full report</a></header>']
+    if report["skipped"] or report.get("media_changed",False) is not False:
+        out.append('<section class="notice"><b>Scan incomplete. Keep everything.</b> '
+                   '<a href="#skips">Check skipped files</a> and scan again before cleanup.</section>')
+    if saved:
+        out.append('<p class="saved">Showing saved evidence. Files have not been checked again.</p>')
+    if any(c["variant"] == "source" for c in report["clips"]):
+        out.append('<p class="saved">Keep all original captures and their sidecar files, even when copies match.</p>')
+    if not total:
+        message = ("No supported recordings were found. Check the folders you selected." if not count else
+                   "No duplicate exports to confirm. Keep all files. The scan may have missed matches.")
+        return "".join(out) + f'<h1>{title if count else "Check the selected folders"}</h1><p>{message}</p>'
+    previews = report.get("previews", [])
+    counts = []
+    if keep:
+        counts.append(f'{keep} to check')
+    if copies:
+        counts.append(f'{copies} possible duplicate{"s" if copies != 1 else ""}')
+    out.extend([f'<h1>{title}</h1><div class="work"><span>{" · ".join(counts)}</span>'
+                '<strong id="progress" aria-live="polite"></strong></div>',
+                f'<progress class="interactive" id="bar" value="0" max="{total}"></progress>',
+                '<noscript>Read the suggestions below. Enable JavaScript to record decisions offline.</noscript>',
+                '<div id="deck">'])
+    out.extend(_question(it,i,previews) for i,it in enumerate(items))
+    out.append('</div><section id="finish" hidden tabindex="-1"><h2>Review complete</h2>'
+               '<p id="results"></p><p id="followup"></p><button id="again">Review choices</button>'
+               '<details><summary>View decisions and full paths</summary><ol id="checklist"></ol></details></section>')
+    out.append('<div class="interactive" id="controls"><div class="votes">'
+               f'<button id="agree">{_UP}<span>Agree</span></button>'
+               f'<button id="disagree">{_UP}Disagree</button>'
+               '<button id="later">Decide later</button></div>'
+               '<p id="hint">Record your choice and go to the next item. No files or Finder tags change.</p>'
+               '<div class="pager"><button id="prev">‹ Back</button>'
+               '<label for="jump" class="sr-only">Go to a review item</label>'
+               '<select id="jump"></select><button id="next">Next ›</button>'
+               '<button id="undo" disabled>Undo</button></div>'
+               '<div class="savebar"><button id="save">Save review</button>'
+               '<button id="load">Load review</button>'
+               '<input type="file" hidden id="file" accept=".json,application/json">'
+               '<span id="status" role="status">Save a copy to continue later.</span></div></div>'
+               '<p class="safety">Keep originals and sidecars. Check full-resolution footage and sound before cleanup.</p>')
+    return "".join(out)
 
 
 _STYLE = """
@@ -186,33 +385,7 @@ details:target{outline:2px solid #14786f}
 """
 
 
-_SCRIPT = """
-const filter = document.getElementById('search');
-const warnings = document.getElementById('warnings');
-function refresh(){
-  const q=filter.value.toLowerCase().trim();
-  for(const row of document.querySelectorAll('tbody tr,.entry')){
-    row.hidden=(!row.textContent.toLowerCase().includes(q)) ||
-      (warnings.checked && row.closest('#finder') && !row.classList.contains('warning'));
-  }
-}
-filter.oninput=refresh;
-warnings.onchange=refresh;
-for (const table of document.querySelectorAll('table')){
-  [...table.querySelectorAll('th')].forEach((th,i)=>{
-    const button=document.createElement('button');
-    button.textContent=th.textContent+' ↕';
-    th.replaceChildren(button);
-    let dir=1;
-    button.onclick=()=>{
-      const body=table.tBodies[0];
-      [...body.rows].sort((a,b)=>dir*a.cells[i].innerText.localeCompare(
-        b.cells[i].innerText,undefined,{numeric:true})).forEach(r=>body.appendChild(r));
-      dir*=-1;
-    };
-  });
-}
-"""
+_SCRIPT = Path(__file__).with_name("review.js").read_text(encoding="utf-8")
 
 _STYLE += """
 .stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:.6rem}
@@ -227,6 +400,9 @@ button{font:inherit;color:inherit;border:none;background:none;padding:0;cursor:p
 .timeline{padding:.7rem 1rem;font:13px/1.6 ui-monospace,monospace}
 .timeline em{float:right}label{display:inline-block;padding:.5rem}
 """
+
+
+_STYLE += Path(__file__).with_name("review.css").read_text(encoding="utf-8")
 
 
 def _summary(report):
@@ -246,7 +422,8 @@ def _summary(report):
     cards = "".join(f"<div><b>{_escape(v)}</b>{k}</div>" for k,v in items)
     return (f'<div class="stats">{cards}</div>'+_detail("Coverage and candidate totals",s)+
             '<label>Search tables and evidence <input type="search" id="search"></label>'
-            '<a href="#finder">Finder</a> · <a href="#integrity">Integrity</a> · '
+            + ('<a href="#finder">Finder</a> · ' if "finder" in report else "")
+            + '<a href="#integrity">Integrity</a> · '
             '<a href="#overlap">Overlaps</a>')
 
 
@@ -291,16 +468,25 @@ def _timeline(p,clips):
     return "".join(rows)
 
 
-def report_html(report):
+def report_html(report, saved=False):
     """Render plain, escaped, self-contained HTML without touching media."""
+    from tapeshift_guide import questions
+    from tapeshift_paths import absolute_report
+    payload = {k:v for k,v in report.items() if k != "previews"}
+    digest = hashlib.sha256(json.dumps(payload,sort_keys=True,separators=(",",":")).encode()).hexdigest()
+    report = absolute_report(report)
     clips, pairs, candidates = report["clips"], report["pairs"], report["candidates"]
+    items = questions(report) if "summary" in report else []
     signature = base64.b64encode(hashlib.sha256(_SCRIPT.encode()).digest()).decode()
     out = ['<!doctype html><html lang="en"><head><meta charset="utf-8">'
            '<meta name="viewport" content="width=device-width, initial-scale=1">'
            '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; '
            f"img-src data:; style-src 'unsafe-inline'; script-src 'sha256-{signature}'\">"
-           f'<title>TapeShift Verify</title><style>{_STYLE}</style></head><body>',
-           '<header><h1>TapeShift Verify</h1>Read-only archive audit</header>',
+           f'<meta name="tapeshift-report" content="{digest}">'
+           f'<title>TapeShift · Recording review</title><style>{_STYLE}</style></head><body>',
+           _guide(report,items,saved) if "summary" in report else "",
+           '<details id="technical"><summary>Full report and technical evidence</summary>',
+           '<a class="return" href="#review">Back to review</a>' if "summary" in report else "",
            f'<code>{_escape(report.get("root", ""))}</code>',
            f'<p>{len(clips)} clips · {len(pairs)} overlap findings · {len(candidates)} review candidates · '
            f'{report["potential_logical_bytes"]/1e9:.2f} GB in candidate files</p>',
@@ -311,8 +497,8 @@ def report_html(report):
         out.append(_summary(report))
     if "finder" in report:
         out.append(_finder(report["finder"]))
-    if report["skipped"]:
-        out.append('<section>Incomplete coverage. Check skipped paths.</section>' + _detail("Skipped paths", report["skipped"]))
+    if report["skipped"] or report.get("media_changed", False) is not False:
+        out.append('<section id="skips">Incomplete coverage. Check skipped paths.</section>' + _detail("Skipped paths", report["skipped"]))
     for key in ("scope", "cache"):
         if key in report:
             label = key.title()
@@ -323,11 +509,13 @@ def report_html(report):
             out.append(_detail(label, report[key]))
     out.append('<nav><a href="#recommendations">Recommendations</a><a href="#overlap">Overlaps</a>'
                '<a href="#integrity">Integrity</a><a href="#provenance">Provenance</a></nav>')
-    if report.get("previews"):
+    used = {i for item in items for i in item["samples"]}
+    other = [p for i,p in enumerate(report.get("previews",[])) if i not in used]
+    if other:
         out.append('<h2>Frame review</h2><p>Selected differences only. Frame numbers start at zero. '
                    'Times are estimated from each file’s frame rate. Re-encoding can change pixels. '
                    'DV previews may show decoder concealment. Inspect originals at full resolution before judging damage.</p>')
-        out.extend(_preview(p) for p in report["previews"])
+        out.extend(_preview(p) for p in other)
     out.append('<h2 id="recommendations">Review recommendations</h2>')
     if candidates:
         out.append(_table(["Candidate", "Retained file", "Evidence", "GB"],
@@ -347,7 +535,7 @@ def report_html(report):
         out.append(f'<details id="pair-{i}" class="entry"><summary>{_escape(label)}</summary>'
                    +_timeline(p,lookup)+"<pre>"+_escape(json.dumps(p,indent=2,ensure_ascii=False))+"</pre></details>")
     if report.get("audio_matches"):
-        out.append(_detail("Independent audio matches",report["audio_matches"]))
+        out.append(_detail("Independent audio matches",report["audio_matches"],'id="audio"'))
     out += ['<h2 id="integrity">Integrity inventory</h2>',
             _table(["File", "Variant", "Frames", "Duration", "Issues", "Notes"],
                    [(c["path"], c["variant"], c["frames"], _time(c["duration"]),
@@ -374,6 +562,7 @@ def report_html(report):
     if "inventory_changes" in report:
         out.append(_detail("Changes from earlier inventory",report["inventory_changes"]))
         out.append(_detail("Prior file or PCM hashes · historical hints only",report["prior_content_links"]))
+    out.append("</details>")
     if "summary" in report:
         out.append("<script>"+_SCRIPT+"</script>")
     out.append("</body></html>")
