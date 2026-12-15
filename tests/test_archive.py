@@ -195,6 +195,15 @@ class ArchiveTests(unittest.TestCase):
             self.assertEqual(first[k],second[k])
         self.assertEqual(snapshot,{p:(verify.snapshot(p),verify.digest(p)) for p in snapshot})
 
+    def test_selected_extensions_and_historical_links(self):
+        first=self.run_scan()
+        (self.a/"not-a-video.avi").write_bytes(b"unselected")
+        self.args.extend(["--media-extension","mov","--compare-report",str(self.output/"report.json")])
+        second=self.run_scan("--resume")
+        self.assertEqual(first["candidates"],second["candidates"])
+        self.assertEqual(len(second["clips"]),2)
+        self.assertEqual({r["hash_type"] for r in second["prior_content_links"]},{"file","PCM"})
+
     def test_output_under_second_root_and_root_link(self):
         with self.assertRaises(SystemExit):
             verify.main([str(self.a),str(self.b),"--output",str(self.b/"unsafe")])

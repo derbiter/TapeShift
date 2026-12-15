@@ -68,10 +68,35 @@ def sony(report):
                 "A shared index or recording split is possible. Keep every segment, IDX and DAT.")
 
 
+def links(prior, report):
+    """Compare saved hashes only. Prior evidence cannot affect a live recommendation."""
+    def keys(c):
+        if c.get("sha256"):
+            yield "file", c["bytes"], c["sha256"]
+        tracks = c.get("audio", [])
+        if tracks and all(t.get("sha256") and t["samples"] for t in tracks):
+            yield "PCM", tuple((t["rate"], t["channels"], t["layout"],
+                                t["samples"], t["sha256"]) for t in tracks)
+
+    index = defaultdict(list)
+    for c in prior["clips"]:
+        for key in keys(c):
+            index[key].append(c["path"])
+    result = []
+    for c in report["clips"]:
+        for key in keys(c):
+            for name in index[key]:
+                if prior["root"] != report["root"] or name != c["path"]:
+                    result.append(dict(previous=name,current=c["path"],hash_type=key[0]))
+    return result
+
+
 def changes(prior, report):
     """Compare inventories only within a known scope. Never open paths from JSON."""
     same_scope = (sorted(prior.get("scope",{}).get("roots",[prior.get("root")])) ==
                   sorted(report["scope"]["roots"]))
+    same_scope = same_scope and (prior.get("scope",{}).get("media_extensions") ==
+                                 report["scope"].get("media_extensions"))
     now = {c["path"]:c["sha256"] for c in report["clips"]+report["sidecars"] if c.get("sha256")}
     complete = not report["skipped"] and len(now)==len(report["clips"])+len(report["sidecars"])
     rows = []

@@ -24,7 +24,14 @@ audit="$HOME/LocalReview"
    the initial report, also pass `--compare-report "$audit/report.json"`.
    Read the new report path from stdout. Prior reports remain in place.
 
-Repeat either folder option as needed. Use positional folders for mixed trees
+Repeat either folder option as needed. To narrow a scan, repeat
+`--media-extension avi` or `--media-extension dv` for the desired video types.
+IDX and DAT are still inventoried. With `--compare-report`, historical file
+and all-track PCM matches are listed separately. Old paths are never opened.
+An audio match can include silence and does not establish video identity.
+Changing the extension selection also changes the scope.
+
+Use positional folders for mixed trees
 or `--choose` for a single native macOS folder picker. Nested explicit roles
 override a broader selection. A role describes an input's purpose. It does
 not establish a relationship. Only the selected directories are traversed,

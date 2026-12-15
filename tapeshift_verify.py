@@ -776,9 +776,10 @@ def cached_comparison(a, b, cache):
     return evidence
 
 
-def inventory_all(roots):
+def inventory_all(roots, extensions=None):
     entries = [inventory(r) for r in roots]
-    return (sorted({p for paths,_ in entries for p in paths}),
+    allowed = set(extensions or VIDEO) | {".idx", ".dat"}
+    return (sorted({p for paths,_ in entries for p in paths if p.suffix.lower() in allowed}),
             [s for _,skips in entries for s in skips])
 
 
@@ -798,10 +799,10 @@ def scan_order(media, stamps):
 
 
 def audit(root, scratch, jobs=1, cache=None, previews=0, *, roots=None, roles=None,
-          finder=False, expected=(), listing=None):
+          finder=False, expected=(), listing=None, extensions=None):
     roots = roots or [root]
     cache = cache or Cache(None)
-    paths,skipped = listing or inventory_all(roots)
+    paths,skipped = listing or inventory_all(roots,extensions)
     idx=[p for p in paths if p.suffix.lower()==".idx"]
     media=[p for p in paths if p.suffix.lower() in VIDEO]
     auxiliary = sorted(set(paths)-set(media))
@@ -907,7 +908,8 @@ def audit(root, scratch, jobs=1, cache=None, previews=0, *, roots=None, roles=No
                 recommendations[name] = "Retain: file changed since scan"
         except OSError as e:
             skipped.append(str(e))
-    if inventory_all(roots) != (paths, []) or any(snapshot(p) != stamps[p] for p in paths):
+    result["scope"]["media_extensions"] = sorted(extensions or VIDEO)
+    if inventory_all(roots,extensions) != (paths, []) or any(snapshot(p) != stamps[p] for p in paths):
         skipped.append("Inventory changed or incomplete. Repeat on stable media.")
         result["media_changed"] = None
     if previews and not skipped and saved is None and all(
@@ -967,6 +969,8 @@ def main(argv=None, pilot=False):
     parser.add_argument("--source", action="append", default=[], type=Path)
     parser.add_argument("--derivative", action="append", default=[], type=Path)
     parser.add_argument("--choose", action="store_true", help="select a scan folder on macOS")
+    parser.add_argument("--media-extension", action="append", choices=sorted(VIDEO),
+                        type=lambda x:"."+x.lower().lstrip("."), help="limit video types, repeatable")
     parser.add_argument("--expect", action="append", default=[],
                         choices=("interlaced","deinterlaced","proxy"))
     parser.add_argument("--finder-tags", action="store_true")
@@ -996,7 +1000,7 @@ def main(argv=None, pilot=False):
             raise ValueError("Specify scan roots or use --choose")
         root = Path(os.path.commonpath(roots))
         output = scope.outside(roots, args.output or scope.default_output())
-        listing = inventory_all(roots)
+        listing = inventory_all(roots,args.media_extension)
         budget = {}
         if pilot or args.preflight:
             budget = scope.preflight(roots, listing[0], output, VIDEO)
@@ -1007,13 +1011,15 @@ def main(argv=None, pilot=False):
         with workspace(roots, output, args.resume, not args.no_cache) as cache:
             with tempfile.TemporaryDirectory(prefix="work-", dir=output) as work:
                 result = audit(root, Path(work), args.jobs, cache, args.previews, roots=roots,
-                               roles=roles, finder=args.finder_tags, expected=args.expect, listing=listing)
+                               roles=roles, finder=args.finder_tags, expected=args.expect, listing=listing,
+                               extensions=args.media_extension)
             result["scope"].update(budget)
             if args.compare_report:
                 import tapeshift_review
                 prior = json.loads(args.compare_report.read_text(encoding="utf-8"))
                 try:
                     result["inventory_changes"] = tapeshift_review.changes(prior, result)
+                    result["prior_content_links"] = tapeshift_review.links(prior, result)
                 except (KeyError, TypeError, AttributeError) as exc:
                     raise ValueError("Invalid prior inventory report") from exc
             dest = output

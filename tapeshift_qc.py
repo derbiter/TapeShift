@@ -359,6 +359,7 @@ def report_html(report):
         out.append(_detail("Possible recording segments and shared indexes",report["sony"]))
     if "inventory_changes" in report:
         out.append(_detail("Changes from earlier inventory",report["inventory_changes"]))
+        out.append(_detail("Prior file or PCM hashes · historical hints only",report["prior_content_links"]))
     if "summary" in report:
         out.append("<script>"+_SCRIPT+"</script>")
     out.append("</body></html>")
