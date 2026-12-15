@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Read-only archive audit. Reports only; never mutates media."""
 import argparse
-from collections import Counter
+from collections import Counter, defaultdict
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from time import monotonic
 from functools import cached_property
 from dataclasses import dataclass, field
 from fractions import Fraction
@@ -127,15 +129,22 @@ def scan(path, scratch, index):
         c.rate = fraction(c.video.get("avg_frame_rate"))
         if not c.rate:
             c.issues.append("Unknown frame rate")
-        cmd = ["ffmpeg", "-nostdin", "-hide_banner", "-v", "warning",
-               "-protocol_whitelist", "file,pipe", "-i", str(path)]
-        # Native frame hashes: no resize/deinterlacing, preserve presentation order.
-        p = run(cmd + ["-map", "0:v:0", "-an", "-fps_mode", "passthrough",
-                       "-c:v", "rawvideo", "-pix_fmt", c.video.get("pix_fmt", "none"),
-                       "-threads", "1", "-f", "framehash",
-                       "-hash", "sha256", "-"], capture_output=True, text=True)
+        gray = scratch / f"{index}.gray"
+        audio = [(s,scratch/f"{index}-{j}.pcm") for j,s in enumerate(
+            x for x in streams if x.get("codec_type")=="audio")]
+        # FFmpeg decodes each stream once and fans out to three evidence types.
+        video_args = ["-map","0:v:0","-an","-fps_mode","passthrough",
+                      "-c:v","rawvideo","-threads","1"]
+        cmd = ["ffmpeg","-nostdin","-hide_banner","-v","warning","-filter_threads","1",
+               "-threads","2","-protocol_whitelist","file,pipe","-i",str(path)]
+        cmd += video_args + ["-pix_fmt",c.video.get("pix_fmt","none"),
+                            "-f","framehash","-hash","sha256","-"]
+        cmd += video_args + ["-vf","scale=9:8:flags=area,format=gray","-f","rawvideo",str(gray)]
+        for stream,pcm in audio:
+            cmd += ["-map",f"0:{stream['index']}","-vn","-c:a","pcm_s32le","-f","s32le",str(pcm)]
+        p = run(cmd,capture_output=True,text=True)
         if p.returncode or p.stderr.strip():
-            c.issues.append("Video decode warnings/errors: " + (p.stderr.strip() or str(p.returncode)))
+            c.issues.append("Decode warnings/errors: " + (p.stderr.strip() or str(p.returncode)))
         tb = Fraction(0)
         pts = []
         for ln in p.stdout.splitlines():
@@ -159,33 +168,17 @@ def scan(path, scratch, index):
         declared = fraction(c.video.get("duration"))
         if c.rate and declared and abs(declared - len(c.frames)/c.rate) > 2/c.rate:
             c.issues.append("Decoded duration differs from video stream duration")
-        # A second, low-resolution pass is only for locating possible overlaps.
-        with tempfile.TemporaryFile() as err:
-            with subprocess.Popen(cmd + ["-map", "0:v:0", "-an", "-vf",
-                    "scale=9:8:flags=area,format=gray", "-fps_mode", "passthrough",
-                    "-c:v", "rawvideo", "-threads", "1", "-f", "rawvideo", "-"],
-                    stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=err) as proc:
-                while True:
-                    b = proc.stdout.read(72)
-                    if len(b) != 72:
-                        if b:
-                            c.issues.append("Incomplete perceptual fingerprint")
+        if gray.exists():
+            with gray.open("rb") as f:
+                for pixels in iter(lambda:f.read(72),b""):
+                    if len(pixels)!=72:
+                        c.issues.append("Incomplete perceptual fingerprint")
                         break
-                    c.perceptual.append(signature(b))
-                proc.wait()
-                err.seek(0)
-                msg = err.read().decode(errors="replace").strip()
-                if proc.returncode or msg:
-                    c.issues.append("Fingerprint decode warnings/errors: " + (msg or str(proc.returncode)))
+                    c.perceptual.append(signature(pixels))
+            gray.unlink()
         if len(c.perceptual) != len(c.frames):
             c.issues.append("Fingerprint frame count mismatch")
-        # Lossless PCM representation of every audio stream, retained only in scratch.
-        for j,s in enumerate(s for s in streams if s.get("codec_type") == "audio"):
-            pcm = scratch / f"{index}-{j}.pcm"
-            p = run(cmd + ["-map", f"0:{s['index']}", "-vn", "-c:a", "pcm_s32le",
-                           "-f", "s32le", str(pcm)], capture_output=True, text=True)
-            if p.returncode or p.stderr.strip():
-                c.issues.append(f"Audio {j} decode warnings/errors: " + (p.stderr.strip() or str(p.returncode)))
+        for j,(s,pcm) in enumerate(audio):
             sr = int(s.get("sample_rate") or 0)
             channels = int(s.get("channels") or 0)
             width = channels*4
@@ -460,15 +453,20 @@ def provenance(clips,idx,root,pairs):
     return rows
 
 
-def audit(root, scratch):
+def audit(root, scratch, jobs=1):
     paths,skipped=inventory(root)
     idx=[p for p in paths if p.suffix.lower()==".idx"]
-    clips=[]
-    for p in paths:
-        if p.suffix.lower()==".idx":
-            continue
-        print(f"Scanning {len(clips)+1}/{len(paths)-len(idx)}: {p.relative_to(root)}",file=sys.stderr,flush=True)
-        clips.append(scan(p,scratch,len(clips)))
+    media=[p for p in paths if p.suffix.lower()!=".idx"]
+    clips=[None]*len(media)
+    start=monotonic()
+    with ThreadPoolExecutor(max_workers=jobs) as pool:
+        pending={pool.submit(scan,p,scratch,i):i for i,p in enumerate(media)}
+        for completed,future in enumerate(as_completed(pending),1):
+            i=pending[future]
+            clips[i]=future.result()
+            eta=(monotonic()-start)*(len(media)-completed)/completed
+            print(f"Scanned {completed}/{len(media)}: {media[i].relative_to(root)} (ETA ~{eta:.0f}s)",
+                  file=sys.stderr,flush=True)
     pairs=[]; recommendations={str(c.path.relative_to(root)):"Retain: no verified redundant coverage" for c in clips}
     print(f"Comparing {len(clips)} clips",file=sys.stderr,flush=True)
     for i,a in enumerate(clips):
@@ -503,13 +501,16 @@ def audit(root, scratch):
     order=sorted(range(len(clips)),key=lambda i:(-len(clips[i].frames),-clips[i].size,str(clips[i].path)))
     retained=set()
     candidates=[]
+    relationships=defaultdict(list)
+    for pair in pairs:
+        if pair["verified"]:
+            relationships[pair["a"]].append(pair)
+            relationships[pair["b"]].append(pair)
     lookup={str(c.path.relative_to(root)):c for c in clips}
     for i in order:
         c=clips[i]; name=str(c.path.relative_to(root)); keeper=None
         if c.clean and not skipped:
-            for p in pairs:
-                if name not in (p["a"],p["b"]) or not p["verified"]:
-                    continue
+            for p in relationships[name]:
                 is_a=name==p["a"]
                 other=p["b"] if is_a else p["a"]
                 side="a" if is_a else "b"
@@ -561,7 +562,10 @@ def main(argv=None):
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument("root",type=Path,help="archive root (read only)")
     parser.add_argument("--output",required=True,type=Path,help="new report directory outside archive")
+    parser.add_argument("--jobs",type=int,default=min(2,os.cpu_count() or 1),help="parallel decode jobs (default: up to 2)")
     args=parser.parse_args(argv)
+    if args.jobs<1:
+        parser.error("--jobs must be positive")
     root=args.root.resolve(strict=True)
     output=args.output.resolve()
     if not root.is_dir() or output==root or root in output.parents:
@@ -573,7 +577,7 @@ def main(argv=None):
     output.mkdir(parents=False,exist_ok=False)
     # Scratch stays outside archive and is automatically removed.
     with tempfile.TemporaryDirectory(prefix="work-",dir=output) as work:
-        result=audit(root,Path(work))
+        result=audit(root,Path(work),args.jobs)
     (output/"report.json").write_text(json.dumps(result,indent=2,ensure_ascii=False),encoding="utf-8")
     (output/"report.html").write_text(report_html(result),encoding="utf-8")
     print(output/"report.html")

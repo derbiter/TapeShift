@@ -1,8 +1,7 @@
 # TapeShift Verify (experimental)
 
 Run after ingest of a Sony HVR-MRC1 CompactFlash recording, or on an existing
-transcoded archive. Verification is independent of the existing v1.3.1
-transcode behavior. It does not create media derivatives, tag files, rename,
+transcoded archive. Verification is independent of the transcoder. It does not create media derivatives, tag files, rename,
 move, trim, delete or overwrite archive files.
 
 ## Quick start (macOS)
@@ -51,9 +50,9 @@ or upload them to a public repository.
 * Reports filename-linked source candidates, associated derivatives, missing
   interlaced/deinterlaced variants (for this archival workflow), and possible
   derivative truncation or duration anomalies. A clip near the legacy 19:45
-  limit is flagged if its named source is longer. The existing transcoder still
-  limits output to 19:45 and its legacy outputs do not have a provenance
-  manifest; the verifier cannot reconstruct proven historical lineage.
+  limit is flagged if its named source is longer. Current transcodes are full length by default; legacy output may have been
+  capped. Legacy outputs do not have a provenance manifest; the verifier cannot
+  reconstruct proven historical lineage.
 * Writes a standalone HTML report and machine-readable JSON, plus temporary
   decoded PCM in the output directory while running. Scratch is removed on
   normal exit. Keep the JSON with the HTML for detailed stream metadata and
@@ -104,12 +103,13 @@ dropped frames, noisy captures, resampling, repeated/static scenes, and short
 overlaps can prevent correct alignment. The 2x-rate mode does not examine
 every field. Audio timing checks do not diagnose every discontinuity.
 
-The scanner makes multiple passes through files. It retains fingerprints in
+The scanner hashes file bytes, then decodes video and audio together once per file.
+Use `--jobs N` to control parallel scans (default up to two). It retains fingerprints in
 memory and decoded PCM in local scratch until comparison finishes. Stereo
 48 kHz 32-bit PCM needs roughly 1.38 GB per hour of media; allow adequate space.
 Pair comparisons scale quadratically with file count; start with a small
 representative tape directory. There is currently no persistent cache, resume,
-parallel processing, thumbnail review, or quarantine. On interruption rerun
+thumbnail review, or quarantine. On interruption rerun
 with a new output directory. Synthetic tests do not establish behavior for all
 real MRC1 captures, particularly tape-level metadata and silent concealment.
 
@@ -132,3 +132,14 @@ FFmpeg integration tests skip if ffmpeg or ffprobe is unavailable.
 Next: run on a small real card copy, review known duplicate and damaged
 captures, validate the results on macOS, and tune discovery thresholds before
 using it on a large archive.
+
+## Refactor benchmark (synthetic, Linux FFmpeg 7.1.6)
+
+On three files totaling 60 seconds of media (a 20-second NTSC DV AVI,
+byte-identical copy, and derived ProRes MOV), the prior verifier took 5.923 s,
+the single-pass verifier with `--jobs 1` took 5.044 s, and the same verifier
+with `--jobs 2` took 4.027 s. Pair evidence and keeper recommendations were
+identical across the three runs (3 pair findings, no approved review
+candidates because the conservative integrity gates remained in effect).
+This is one wall-clock measurement per configuration, not a general benchmark;
+storage, codec, CPU, cache effects and workload affect results.

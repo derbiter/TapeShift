@@ -15,3 +15,8 @@ dv_success_files_*.txt
 # Python verification
 __pycache__/
 *.py[cod]
+
+# Current transcode logs
+tapeshift_errors_*.log
+tapeshift_failed_files_*.txt
+tapeshift_success_files_*.txt

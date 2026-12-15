@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased (draft)
+- Read-only video/PCM overlap and archival integrity verification.
+- Shared Python CLI, standard-library concurrency and timeouts, and single-pass dual-output transcodes.
+- Full-duration exports by default, optional bob deinterlacing, stricter validation, collision checks, and actual dry runs.
+- Single-pass verification, bounded configurable file concurrency, progress/ETA, and indexed keeper lookup.
+
 ## v1.3.1 - 2025-08-03
 ### Added
 - Interactive tape format prompt (MiniDV, Hi8, PAL) for automatic color metadata.
