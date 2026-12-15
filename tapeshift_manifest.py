@@ -46,7 +46,7 @@ def make_record(source, derivative, settings, frame_check, duration_check):
                 ffmpeg=ffmpeg_version(), source=source, derivative=derivative, settings=settings,
                 checks=dict(output_frames_positive="passed", audio_stream_count="passed",
                             prores_profile="passed", pixel_format="passed", dimensions="passed",
-                            pcm_format="passed",
+                            pcm_format="passed", color_tags="passed",
                             frame_count="passed" if frame_check else "skipped",
                             duration="passed" if duration_check else "skipped"))
 

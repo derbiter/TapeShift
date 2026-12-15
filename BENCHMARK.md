@@ -1,44 +1,94 @@
-# Benchmark TapeShift on your Mac
+# Encoding performance and image quality
 
-With Python 3.10+ and FFmpeg/FFprobe installed, run from the repository root.
+Keep `prores_ks` for archival work. Retain the original recordings and
+sidecars regardless of encoder. Hardware is optional and requires macOS
+and a compatible FFmpeg build.
+
+## Select an encoder
 
 ```bash
-./tapeshift.sh benchmark --videotoolbox --output "$HOME/Desktop/TapeShift-bench-$(date +%Y%m%d-%H%M%S).json"
+./tapeshift.sh "/Volumes/WorkingCopy/Inputs" --color-profile minidv \
+  --encoder prores_ks --jobs 2 --threads 2
 ```
 
-The quick run tests one and two concurrent clips with one and two threads each.
-For a longer comparison on AC power, close other intensive apps and run
-`./tapeshift.sh benchmark --jobs 1 2 4 --threads 1 2 4 --seconds 10 --repeat 3 --videotoolbox`.
-Use a new JSON filename for each saved run. Omitting `--output` prints results only.
-Use the same settings when comparing machines.
+Use a working copy. Normal transcoding writes beside its inputs.
 
-## What the numbers mean
+- `--encoder prores_videotoolbox` requires a listed encoder and a successful
+  two-profile test encode. Each hardware output explicitly sets
+  [FFmpeg's hardware requirement](https://ffmpeg.org/doxygen/trunk/videotoolboxenc_8c_source.html)
+  with `-allow_sw 0`. A runtime failure stops that clip.
+- `--encoder auto` selects software when hardware is unavailable. A recognized
+  VideoToolbox session failure can retry pending outputs once with software.
+  Temporary files are isolated per attempt. Fallback ends before validation
+  or publication. Disk, permission, input, mixed and unknown failures require
+  investigation. No partial publication is retried automatically.
+- Check the console, encoder log and MOV record for the actual selection.
+  Inspect partial outputs before retrying. Never assume a skipped MOV is valid.
 
-* TapeShift generates NTSC DV AVI clips with 48 kHz stereo PCM in private
-  temporary storage. Each trial processes the same number of clips (the highest
-  job count selected). The command takes no media paths. Only a requested JSON
-  report persists after a normal run.
-* Wall time includes TapeShift's dual HQ and proxy transcode, ordinary output
-  checks and provenance work. It excludes fixture generation and the benchmark's
-  extra FFprobe checks of ProRes profiles, frame counts, rates, dimensions and
-  audio format. Throughput divides total source seconds by median wall time.
-  Short runs include substantial process startup overhead.
-* The suggested software flags use the lowest jobs × threads among successful
-  `prores_ks` settings within 5% of peak throughput, favoring fewer jobs on
-  ties. A failed repeat disqualifies that setting. This heuristic prioritizes
-  lighter settings in near ties. It does not set a CPU limit or change defaults.
-* `--videotoolbox` requests a separate dual ProRes hardware encode on macOS
-  when FFmpeg lists `prores_videotoolbox`. Both outputs request `-allow_sw 0`
-  ([FFmpeg implementation](https://ffmpeg.org/doxygen/trunk/videotoolboxenc_8c_source.html)).
-  An unavailable or failed hardware run is reported separately. Jobs affect
-  concurrent exports, and threads affect software decoding and filtering.
-  The benchmark does not measure hardware utilization, evaluate visual quality,
-  or enable hardware encoding for ordinary exports.
-* A valid software result yields exit code 0 even if optional hardware trials
-  fail. Check the hardware rows. With no valid software result the command
-  exits 1. Argument and setup failures exit 2.
+## Timing trials
 
-Measurements describe this machine, FFmpeg build, and temporary storage.
-Repeat on the target Mac with native tools. Linux tests cover software encoding
-and failure handling. Hardware support and performance require a real Mac run.
-This exercise does not measure NAS throughput or archive verification speed.
+```bash
+./tapeshift.sh benchmark --videotoolbox --jobs 1 2 4 --threads 1 2 4 \
+  --seconds 10 --repeat 3 --output "$HOME/dual-trials.json"
+./tapeshift.sh benchmark --videotoolbox --jobs 1 --threads 2 4 8 --seconds 120
+./tapeshift.sh benchmark --videotoolbox --jobs 4 6 8 --threads 2 4 --clips 8 --seconds 30
+```
+
+The matrix uses synthetic NTSC DV with stereo 48 kHz audio. Each job encodes
+HQ and Proxy together. By default all rows use the largest selected job
+count as their clip count. Fix `--clips` for cross-run comparisons. Change
+`--decoder-threads` or `--filter-threads` independently. The VideoToolbox
+encoder itself does not expose a software encoder thread pool.
+
+Wall time covers encoding, normal validation and provenance. Fixture
+creation, capability checks and the benchmark's extra output checks are
+excluded. Child CPU seconds include checks across all repeats. Throughput
+is total source seconds divided by median elapsed seconds. A failed trial
+disqualifies that row. The software suggestion favors the smallest jobs ×
+threads within 5% of peak. It never changes the defaults. Retain local JSON
+to reproduce a choice. Select explicit flags for a similar workload.
+
+In short synthetic trials, hardware improved aggregate throughput. Increasing
+concurrency also increased total CPU work for some settings. The best single
+clip settings differed from the best batch settings. Test longer clips on
+the intended storage before adopting a preset. Verification has separate
+threading and I/O requirements. Local trials cannot measure NAS behavior,
+thermal throttling or media-engine occupancy.
+
+## Compare quality
+
+```bash
+./tapeshift.sh benchmark --quality-only --output "$HOME/generated.json"
+./tapeshift.sh benchmark --quality --videotoolbox --output "$HOME/combined.json"
+./tapeshift.sh benchmark --quality-only --quality-source "/Volumes/WorkingCopy/Test.avi" \
+  --output "$HOME/excerpt.json"
+```
+
+Choose a fresh path. Keep outputs and temporary storage outside all archives.
+Generated comparisons use bottom-field-first motion, a pan over detailed
+graphics, gradients, saturated edges and dark noise in NTSC and PAL. They
+exercise both frame and bob deinterlacing and both output profiles. A
+selected SD DV source must have one audio stream. TapeShift copies packets
+from its first six seconds into isolated scratch beside the requested report.
+The scratch excerpt uses the nominal DV rate. Any comparison applies to
+that excerpt only. Inspect the source separately for timing or capture faults.
+
+Compare each decoded result with the same filtered, uncompressed 10-bit
+4:2:2 reference for its variant. The JSON gives frame ordinals, seconds,
+PSNR in dB, SSIM, worst frames, 5th percentiles, metadata and decoded PCM
+equality. The companion `.quality.html` embeds reference, output and amplified
+luma differences. Stored pixels may have nonsquare aspect. Use the reported
+aspect ratios for display. These reports can contain sensitive material.
+Allow several GiB for scratch and additional space for persistent reports.
+
+Synthetic testing found higher average hardware HQ scores on the selected
+patterns, with larger files. Some hardware Proxy frames scored lower on
+PSNR. Color tags need explicit filter and output settings. Higher averages
+cannot certify an encoder, detect every deinterlacing defect or guarantee
+decoder compatibility. Review field order, motion and color in a second
+decoder and the target NLE before changing workflows.
+
+A timing-only run exits 0 if a software setting succeeds, even when optional
+hardware fails. Quality runs return 1 for unavailable hardware or detected
+PCM, color, interlace or cadence exceptions. Argument, setup and measurement
+errors exit 2. Incomplete comparisons must never be used as successful trials.

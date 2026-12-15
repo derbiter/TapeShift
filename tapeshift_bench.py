@@ -1,4 +1,4 @@
-"""Compare TapeShift ProRes settings using only generated NTSC DV in temporary storage."""
+"""Compare ProRes settings with synthetic timing trials and optional private quality checks."""
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 from functools import partial
@@ -104,6 +104,7 @@ def main(argv=None):
     p.add_argument("--clips", type=int, choices=range(1,17))
     p.add_argument("--quality", action="store_true", help="also compare generated NTSC and PAL pictures")
     p.add_argument("--quality-only", action="store_true", help="skip throughput trials")
+    p.add_argument("--quality-source", type=Path, help="read the first six seconds of one selected SD DV recording")
     p.add_argument("--repeat", type=int, default=1, choices=range(1, 6), metavar="N",
                    help="trials per setting, 1 to 5 (default 1)")
     p.add_argument("--videotoolbox", action="store_true", help="also try hardware-only ProRes on macOS")
@@ -115,6 +116,18 @@ def main(argv=None):
     if not all(shutil.which(tool) for tool in ("ffmpeg", "ffprobe")):
         p.error("ffmpeg and ffprobe are required")
     quality = args.quality or args.quality_only
+    if args.quality_source:
+        if not args.quality_only or not args.output:
+            p.error("--quality-source requires --quality-only and a private --output")
+        path = args.quality_source.expanduser().absolute()
+        try:
+            ts.verify.scope.select_roots([path.parent])
+            if path.is_symlink() or not path.is_file() or path.suffix.lower() not in ts.verify.SOURCE:
+                raise ValueError("Select one regular DV or AVI recording")
+            args.quality_source = path.resolve(strict=True)
+            args.output = ts.verify.scope.outside([args.quality_source.parent], args.output)
+        except (OSError,ValueError) as exc:
+            p.error(str(exc))
     if quality:
         if not args.output:
             args.output = Path(tempfile.mkdtemp(prefix="TapeShift-quality-"))/"scores.json"
@@ -140,7 +153,8 @@ def main(argv=None):
             else:
                 rows.append(dict(encoder=VT, status="unavailable", error=problem))
                 print(problem)
-        with tempfile.TemporaryDirectory(prefix="tapeshift-bench-") as work:
+        scratch = args.output.parent if args.quality_source else None
+        with tempfile.TemporaryDirectory(prefix="tapeshift-bench-",dir=scratch) as work:
             reserve = (3 << 30 if quality else 0) + (0 if args.quality_only else
                                                     count*args.seconds*25_000_000)
             if shutil.disk_usage(work).free < reserve+(1 << 30):
@@ -157,15 +171,17 @@ def main(argv=None):
                     print(f"{config[0]} jobs={config[1]} threads={config[2]}  {result}", flush=True)
             if quality:
                 import tapeshift_quality as qc
-                report["quality"],pictures = qc.run(Path(work),hardware)
-                with page.open("x",encoding="utf-8") as out:
+                report["quality"],pictures = qc.run(Path(work),hardware,args.quality_source)
+                with os.fdopen(os.open(page, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600),
+                               "w", encoding="utf-8") as out:
                     out.write(qc.page(report,pictures))
                 print(page)
         report["suggested_software_flags"] = suggestion(rows)
         if not args.quality_only:
             print("Suggested prores_ks settings", report["suggested_software_flags"] or "unavailable")
         if args.output:
-            with args.output.open("x", encoding="utf-8") as f:
+            with os.fdopen(os.open(args.output, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600),
+                           "w", encoding="utf-8") as f:
                 json.dump(report, f, indent=2)
     except (OSError, KeyError, ValueError, subprocess.SubprocessError) as error:
         p.error(str(error))

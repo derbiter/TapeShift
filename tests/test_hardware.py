@@ -126,6 +126,16 @@ class EncodingTests(unittest.TestCase):
             self.assertTrue(self.master.exists())
             self.assertFalse(self.proxy.exists())
 
+    def test_real_input_option_uses_only_external_scratch(self):
+        with self.assertRaises(SystemExit):
+            bench.main(["--quality-only","--quality-source",str(self.src),
+                        "--output",str(self.root/"result.json")])
+        self.assertEqual(list(self.root.iterdir()),[self.src])
+        with tempfile.TemporaryDirectory() as folder:
+            sample,pal = quality.excerpt(Path(folder),self.src)
+            self.assertFalse(pal)
+            self.assertEqual(ts.inspect(sample)[0]["nb_frames"],"30")
+
     def test_dry_run_no_probe(self):
         with patch.object(ts,"hardware_probe",side_effect=AssertionError):
             self.assertEqual(ts.main([str(self.root),"--color-profile","minidv","--encoder",ts.VT,

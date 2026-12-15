@@ -65,14 +65,15 @@ def sources(args):
         if not selected:
             raise ValueError("source directory required")
         root = Path(selected).expanduser()
-        if not root.is_dir():
-            raise ValueError(f"Not a directory: {root}")
+        root = verify.scope.select_roots([root])[0]
         paths,skipped=verify.inventory(root.resolve())
         if skipped:
             print("Skipped paths: "+ "; ".join(skipped),file=sys.stderr)
         raw = [p for p in paths if p.suffix.lower() in verify.SOURCE]
     if any(p.is_symlink() or not p.is_file() or p.suffix.lower() not in verify.SOURCE for p in raw):
         raise ValueError("retry contains missing, symlinked, or non-DV/AVI paths")
+    if args.retry:
+        verify.scope.select_roots({p.parent for p in raw})
     return sorted({p.resolve() for p in raw})
 
 
@@ -305,6 +306,11 @@ def encode(src,args,encoder=None):
                 raise ValueError(f"duration mismatch: {tmp}")
             output=manifest.media(dst.relative_to(src.parent).as_posix(),tmp,out,output_meta,verify.digest(tmp))
             validate_streams(source, output, prof, args.deinterlace == "bob")
+            # FFprobe reports the CLI's gamma28 transfer as bt470bg.
+            expected_tags = (color[0], color[1], "bt470bg" if color[2]=="gamma28" else color[2])
+            for field, expected_tag in zip(("color_space","color_primaries","color_transfer"),expected_tags):
+                if output["video"][field] != expected_tag:
+                    raise ValueError(f"Unexpected or missing output {field}: {tmp}")
             settings=dict(encoder=encoder, requested_encoder=requested, actual_encoder=encoder,
                           fallback_reason=fallback, profile=int(prof), audio="pcm_s16le",
                           threads=args.threads, decoder_threads=args.decoder_threads or args.threads,

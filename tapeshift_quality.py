@@ -1,4 +1,4 @@
-"""Private synthetic DV quality checks. Never accept an archive input path."""
+"""Private synthetic or explicitly selected SD DV quality checks in isolated scratch."""
 import base64
 from fractions import Fraction
 import html
@@ -119,13 +119,29 @@ def measure(work, dst, raw, rate, count, size, source_pcm):
     return row,pictures
 
 
-def run(work, hardware):
+def excerpt(work, path):
+    before = ts.verify.snapshot(path)
+    video,meta = ts.inspect(path)
+    if (video["codec_name"]!="dvvideo" or video["width"]!=720 or video["height"] not in (480,576)
+            or len([s for s in meta["streams"] if s["codec_type"]=="audio"]) != 1):
+        raise ValueError("Selected quality fixture requires SD DV and one audio track")
+    seed = work/"sample.avi"
+    ff(work,"-protocol_whitelist","file,pipe","-i",path,"-t","6","-map","0:v:0","-map","0:a:0",
+       "-map_metadata","-1","-r:v",str(ts.verify.video_rate(video)),"-c","copy",seed)
+    if ts.verify.snapshot(path)!=before:
+        raise ValueError("Selected recording changed during sample extraction")
+    return seed,video["height"]==576
+
+
+def run(work, hardware, selected=None):
     results, pictures = [], []
-    for pal in (False, True):
+    sample,standard_pal = excerpt(work,selected) if selected else (None,None)
+    standards = (standard_pal,) if selected else (False,True)
+    for pal in standards:
         standard = "PAL" if pal else "NTSC"
         folder = work/standard
         folder.mkdir()
-        seed = fixture(folder,pal)
+        seed = sample or fixture(folder,pal)
         video,meta = ts.inspect(seed)
         audio = pcm(folder,seed)
         for mode in ("frame","bob"):
@@ -177,7 +193,8 @@ def run(work, hardware):
                 if key !="bit_rate" and b["stream"]["video"][key]!=value:
                     differences.append([a["standard"],a["profile"],a["mode"],key,
                                         value,b["stream"]["video"][key]])
-    return dict(method=LIMITS, hardware_tested=hardware,rows=results,metadata_differences=differences), pictures
+    method = LIMITS.replace("Generated SD DV only.", "First six seconds, packet-copy excerpt of selected SD DV.") if selected else LIMITS
+    return dict(method=method, hardware_tested=hardware,rows=results,metadata_differences=differences), pictures
 
 
 def page(report,pictures):
