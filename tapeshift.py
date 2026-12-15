@@ -7,6 +7,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime
 import json
 import os
+import platform
 from pathlib import Path
 import shutil
 import subprocess
@@ -38,6 +39,10 @@ def parser():
     p.add_argument("--retry", type=Path, help="one source path per line (legacy format)")
     p.add_argument("--jobs", type=positive, default=max(1,min(4,(os.cpu_count() or 2)//2)))
     p.add_argument("--threads", type=positive, default=2)
+    p.add_argument("--decoder-threads", type=positive)
+    p.add_argument("--filter-threads", type=positive)
+    p.add_argument("--encoder", choices=(CPU, VT, "auto"), default=CPU,
+                   help="software (default), strict VideoToolbox, or prefer hardware")
     p.add_argument("--timeout", type=positive, default=3600, help="seconds per encoding attempt")
     p.add_argument("--dry-run", action="store_true")
     p.add_argument("--overwrite", action="store_true", help="replace derived MOVs and their TapeShift records")
@@ -127,49 +132,160 @@ def publish(tmp,dst,overwrite):
         tmp.unlink()
 
 
-def encode(src,args,encoder="prores_ks"):
+CPU = "prores_ks"
+VT = "prores_videotoolbox"
+
+
+def hardware_problem(stderr):
+    """Allowlist session failures. A simultaneous input or I/O problem takes precedence."""
+    import re
+    if re.search(r"disk|space left|denied|permission|read.only|I/O error|input/output|"
+                 r"decod|corrupt|demux|invalid data|conceal|error reading|failed to write|"
+                 r"error writing|muxing a packet|broken pipe|file too large|quota", stderr, re.I):
+        return None
+    if re.search(r"(?im)^\[prores_videotoolbox @ [^]]+\] (?:"
+                 r"cannot create compression session|could not create compression session|"
+                 r"try -allow_sw 1|error: cannot create compression session|"
+                 r"error: cannot encode frame: -(?:12915|12917|12903)\b)", stderr):
+        return "VideoToolbox compression session unavailable"
+    return None
+
+
+def hardware_probe():
+    if platform.system() != "Darwin":
+        return "VideoToolbox requires macOS"
+    listing = verify.run(["ffmpeg","-hide_banner","-encoders"], capture_output=True,
+                         text=True, timeout=15, check=True)
+    if VT not in listing.stdout.split():
+        return "FFmpeg lacks the VideoToolbox ProRes encoder"
+    # The encoder being listed does not establish that this host can use it.
+    cmd = ["ffmpeg","-nostdin","-v","error","-xerror","-f","lavfi","-i",
+           "color=size=720x480:rate=30000/1001:duration=0.1"]
+    for profile in ("3","0"):
+        cmd += ["-map","0:v","-c:v",VT,"-allow_sw","0","-profile:v",profile,
+                "-pix_fmt","p210le","-f","null","-"]
+    probe = verify.run(cmd, capture_output=True, text=True, timeout=20)
+    if probe.returncode or probe.stderr:
+        reason = hardware_problem(probe.stderr)
+        if not reason:
+            raise ValueError("VideoToolbox probe failed: " + probe.stderr.strip())
+        return reason
+    return None
+
+
+def select_encoder(request):
+    if request == CPU:
+        return CPU, None
+    reason = hardware_probe()
+    if reason and request != "auto":
+        raise ValueError(reason)
+    return (CPU if reason else VT), reason
+
+
+def yadif(mode):
+    fields = 1 if mode == "bob" else 0
+    return f"yadif=mode={fields}:parity=auto:deint=all"
+
+
+def finish_filter(profile):
+    matrix, primaries, trc = PROFILES[profile]
+    # setparams uses bt470bg for the transfer called gamma28 by the CLI.
+    transfer = "bt470bg" if trc == "gamma28" else trc
+    return ("format=yuv422p10le,setparams="
+            f"colorspace={matrix}:color_primaries={primaries}:color_trc={transfer}")
+
+
+def video_filter(mode, scale, profile):
+    return yadif(mode)+scale+","+finish_filter(profile)
+
+
+def encode_attempt(src, args, encoder, temps):
+    color = PROFILES[args.color_profile]
+    cmd = ["ffmpeg","-nostdin","-hide_banner","-v","error","-xerror","-y",
+           "-threads",str(args.decoder_threads or args.threads),
+           "-protocol_whitelist","file,pipe","-i",str(src)]
+    graph = "[0:v:0]" + yadif(args.deinterlace)
+    finish = finish_filter(args.color_profile)
+    if len(temps) == 2:
+        graph += f",split=2[master][proxy];[master]{finish}[v0];[proxy]scale=640:-2,{finish}[v1]"
+    else:
+        graph += temps[0][3]+","+finish+"[v0]"
+    cmd += ["-filter_complex_threads",str(args.filter_threads or args.threads),"-filter_complex",graph]
+    for i,(_,tmp,prof,_) in enumerate(temps):
+        cmd += ["-map",f"[v{i}]","-map","0:a:?","-map_metadata","0",
+                "-c:v",encoder,"-profile:v",prof,"-threads",str(args.threads),
+                "-c:a","pcm_s16le","-movflags","+use_metadata_tags+write_colr",
+                "-colorspace",color[0],"-color_primaries",color[1],"-color_trc",color[2]]
+        if encoder == VT:
+            cmd += ["-allow_sw","0","-pix_fmt","p210le"]
+        if args.max_duration:
+            cmd += ["-t",args.max_duration]
+        cmd += ["-f","mov",str(tmp)]
+    return verify.run(cmd,capture_output=True,text=True,timeout=args.timeout)
+
+
+def validate_streams(source, output, prof, bob):
+    expected_tag = "apch" if prof == "3" else "apco"
+    stream = output["video"]
+    if (output["codec"] != "prores" or stream["codec_tag_string"] != expected_tag
+            or output["pixel_format"] != "yuv422p10le"):
+        raise ValueError("Unexpected ProRes profile or pixel format")
+    if prof == "3":
+        if (output["width"],output["height"]) != (source["width"],source["height"]):
+            raise ValueError("Master dimensions changed")
+    elif output["width"] != 640 or abs(output["height"]-source["height"]*640/source["width"]) > 1:
+        raise ValueError("Unexpected proxy dimensions")
+    rate = verify.fraction(source["frame_rate"])
+    if rate and verify.fraction(output["frame_rate"]) != rate*(2 if bob else 1):
+        raise ValueError("Unexpected frame cadence")
+    if len(source["audio"]) != len(output["audio"]):
+        raise ValueError("Audio stream count mismatch")
+    for a,b in zip(source["audio"],output["audio"]):
+        if b["codec_name"] != "pcm_s16le" or any(a[k]!=b[k] for k in ("channels","sample_rate")):
+            raise ValueError("Unexpected PCM output format")
+
+
+def encode(src,args,encoder=None):
+    requested = encoder or args.encoder
     temps=[]
     records={}
+    published=[]
     try:
         pending = list(planned(src,args))
         if not pending:
             return "skipped",str(src)
         if args.dry_run:
-            return "planned",str(src)+" -> "+", ".join(str(x[0]) for x in pending)
-        if not src.stat().st_size:
+            return "planned",f"{src} ({requested}) -> "+", ".join(str(x[0]) for x in pending)
+        before = verify.snapshot(src)
+        if not before[0]:
             raise ValueError("empty source")
-        before=src.stat()
+        selection = getattr(args, "selection", None) if encoder is None else None
+        encoder, fallback = selection or select_encoder(requested)
         video,meta=inspect(src)
         source=manifest.media(src.name,src,video,meta,verify.digest(src))
         stamps={dst:manifest.target_stamp(dst,src) for dst,_,_ in pending}
-        for dst,prof,scale in pending:
-            dst.parent.mkdir(exist_ok=True)
-            # Private, unique temporary output. Never reuse or erase existing .tmp files.
-            fd,name=tempfile.mkstemp(prefix=dst.stem+".",suffix=".mov.tmp",dir=dst.parent)
-            os.close(fd)
-            temps.append((dst,Path(name),prof,scale))
+        targets={dst:verify.snapshot(dst) if dst.exists() else None for dst,_,_ in pending}
         color=PROFILES[args.color_profile]
-        cmd=["ffmpeg","-nostdin","-hide_banner","-v","error","-xerror","-y",
-             "-threads",str(args.threads),"-protocol_whitelist","file,pipe","-i",str(src)]
-        mode="1" if args.deinterlace=="bob" else "0"
-        # Shared deinterlaced video feeds both encoders in one decode/filter pass.
-        graph=f"[0:v:0]yadif=mode={mode}:parity=auto:deint=all"
-        graph+=(",split=2[v0][v1];[v1]scale=640:-2[vproxy]" if len(temps)==2
-                else temps[0][3]+"[v0]")
-        cmd+=["-filter_complex_threads",str(args.threads),"-filter_complex",graph]
-        for i,(_,tmp,prof,scale) in enumerate(temps):
-            cmd+=["-map","[vproxy]" if i==1 else "[v0]","-map","0:a:?","-map_metadata","0",
-                  "-c:v",encoder,"-profile:v",prof,"-threads",str(args.threads),
-                  "-c:a","pcm_s16le","-movflags","+use_metadata_tags+write_colr",
-                  "-colorspace",color[0],"-color_primaries",color[1],"-color_trc",color[2]]
-            if encoder=="prores_videotoolbox":
-                cmd+=["-allow_sw","0"]
-            if args.max_duration:
-                cmd+=["-t",args.max_duration]
-            cmd+=["-f","mov",str(tmp)]
-        result=verify.run(cmd,capture_output=True,text=True,timeout=args.timeout)
-        if result.returncode:
-            raise ValueError(result.stderr.strip() or f"FFmpeg exit {result.returncode}")
+        while True:
+            for dst,prof,scale in pending:
+                dst.parent.mkdir(exist_ok=True)
+                if dst.parent.is_symlink():
+                    raise ValueError("unsafe output directory")
+                fd,name=tempfile.mkstemp(prefix=dst.stem+".",suffix=".mov.tmp",dir=dst.parent)
+                os.close(fd)
+                temps.append((dst,Path(name),prof,scale))
+            result = encode_attempt(src,args,encoder,temps)
+            if not result.returncode and not result.stderr.strip():
+                break
+            reason = hardware_problem(result.stderr)
+            if not (result.returncode > 0 and requested == "auto" and encoder == VT and reason):
+                raise ValueError(result.stderr.strip() or f"FFmpeg exit {result.returncode}")
+            if verify.snapshot(src) != before:
+                raise ValueError("source changed during hardware attempt")
+            for _,tmp,_,_ in temps:
+                tmp.unlink()
+            temps.clear()
+            encoder, fallback = CPU, reason
         for dst,tmp,prof,scale in temps:
             out,output_meta=inspect(tmp)
             if not out.get("nb_frames") or int(out["nb_frames"])<=0:
@@ -188,33 +304,39 @@ def encode(src,args,encoder="prores_ks"):
                     not output_duration or abs(source_duration-output_duration)>2/rate):
                 raise ValueError(f"duration mismatch: {tmp}")
             output=manifest.media(dst.relative_to(src.parent).as_posix(),tmp,out,output_meta,verify.digest(tmp))
-            if source["audio_streams"] != output["audio_streams"]:
-                raise ValueError(f"audio stream count mismatch: {tmp}")
-            settings=dict(encoder=encoder, profile=int(prof), audio="pcm_s16le", threads=args.threads,
+            validate_streams(source, output, prof, args.deinterlace == "bob")
+            settings=dict(encoder=encoder, requested_encoder=requested, actual_encoder=encoder,
+                          fallback_reason=fallback, profile=int(prof), audio="pcm_s16le",
+                          threads=args.threads, decoder_threads=args.decoder_threads or args.threads,
+                          filter_threads=args.filter_threads or args.threads,
                           color_profile=args.color_profile, color_tags=color, deinterlace=args.deinterlace,
-                          filters=f"yadif=mode={mode}:parity=auto:deint=all{scale}", max_duration=args.max_duration)
+                          filters=video_filter(args.deinterlace,scale,args.color_profile),
+                          max_duration=args.max_duration)
             record=manifest.make_record(source,output,settings,frame_check,duration_check)
             records[dst]=manifest.stage(dst,record)
-        after=src.stat()
-        if (before.st_size,before.st_mtime_ns,before.st_ino,before.st_dev) != (
-                after.st_size,after.st_mtime_ns,after.st_ino,after.st_dev):
+        if verify.snapshot(src) != before:
             raise ValueError("source changed during encode")
         for dst,tmp,_,_ in temps:
             if dst.parent.is_symlink() or dst.is_symlink() or (dst.exists() and not dst.is_file()):
                 raise ValueError(f"destination changed: {dst}")
             if manifest.target_stamp(dst,src)!=stamps[dst]:
                 raise ValueError(f"manifest changed: {dst}")
+            if (verify.snapshot(dst) if dst.exists() else None) != targets[dst]:
+                raise ValueError(f"output changed during encode: {dst}")
             publish(tmp,dst,args.overwrite)
+            published.append(dst)
             try:
                 publish(records[dst],manifest.sidecar(dst),stamps[dst] is not None)
             except (OSError,ValueError) as e:
                 raise ValueError(f"published MOV without updated manifest: {dst}: {e}") from e
-        return "success",str(src)
+        reason = f"; fallback: {fallback}" if fallback else ""
+        return "success",f"{src} requested={requested} actual={encoder}{reason}"
     except (ValueError,OSError,subprocess.SubprocessError) as e:
         if args.clean_tmp_on_fail:
             for _,tmp,_,_ in temps:
                 tmp.unlink(missing_ok=True)
-        return "failed",f"{src}: {e}"
+        detail = f"; already published: {published}" if published else ""
+        return "failed",f"{src}: {e}{detail}"
     finally:
         for tmp in records.values():
             tmp.unlink(missing_ok=True)
@@ -244,9 +366,10 @@ def main(argv=None):
         destinations=Counter(str(d).casefold() for f in files for d,*_ in outputs(f))
         if any(n>1 for n in destinations.values()):
             raise ValueError("source names collide in output directories")
-        for f in files:
-            list(planned(f,args))
-    except (OSError,ValueError,EOFError) as e:
+        todo = [list(planned(f,args)) for f in files]
+        if not args.dry_run and any(todo):
+            args.selection = select_encoder(args.encoder)
+    except (OSError,ValueError,EOFError,subprocess.SubprocessError) as e:
         p.error(str(e))
     # No directories, report files, or encode subprocesses on dry run.
     started=monotonic(); counts=Counter(); failed=[]; success=[]; messages=[]
@@ -266,10 +389,10 @@ def main(argv=None):
         args.log_dir.mkdir(parents=True,exist_ok=True)
         stamp=datetime.now().strftime("%Y-%m-%d_%H-%M-%S-%f")
         for name,lines in (("errors",[m for m in messages if m.startswith("failed:")]),
-                           ("failed_files",failed),("success_files",success)):
+                           ("failed_files",failed),("success_files",success),("encoders",messages)):
             ext="log" if name=="errors" else "txt"
-            (args.log_dir/f"tapeshift_{name}_{stamp}.{ext}").write_text(
-                "".join(str(x)+"\n" for x in lines))
+            with (args.log_dir/f"tapeshift_{name}_{stamp}.{ext}").open("x",encoding="utf-8") as log:
+                log.writelines(str(x)+"\n" for x in lines)
     print(dict(counts))
     return 1 if failed else 0
 

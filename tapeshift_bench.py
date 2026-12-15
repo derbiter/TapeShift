@@ -15,8 +15,7 @@ from time import perf_counter
 
 import tapeshift as ts
 
-CPU = "prores_ks"
-VT = "prores_videotoolbox"
+CPU, VT = ts.CPU, ts.VT
 
 
 def fixture(path, seconds):
@@ -43,7 +42,7 @@ def validate(src, reference):
             raise ValueError(f"Expected a stereo 48 kHz PCM track in {output.name}")
 
 
-def trial(seed, reference, count, encoder, jobs, threads):
+def trial(seed, reference, count, encoder, jobs, threads, decoder=None, filters=None):
     # Use the same amount of source material at each concurrency level.
     with tempfile.TemporaryDirectory(dir=seed.parent) as work:
         sources = [Path(work, f"clip-{i}.avi") for i in range(count)]
@@ -51,7 +50,10 @@ def trial(seed, reference, count, encoder, jobs, threads):
             shutil.copyfile(seed, src)
         args = ts.parser().parse_args([work, "--color-profile", "minidv", "--log-dir", work,
                                        "--threads", str(threads), "--jobs", str(jobs)])
-        encode = partial(ts.encode, args=args, encoder=encoder)
+        args.decoder_threads, args.filter_threads = decoder, filters
+        args.encoder = encoder
+        args.selection = ts.select_encoder(encoder)
+        encode = partial(ts.encode, args=args)
         start = perf_counter()
         with ThreadPoolExecutor(max_workers=jobs) as pool:
             outcomes = list(pool.map(encode, sources))
@@ -63,11 +65,16 @@ def trial(seed, reference, count, encoder, jobs, threads):
         return elapsed
 
 
-def measure(seed, video, count, repeats, encoder, jobs, threads):
-    row = dict(encoder=encoder, jobs=jobs, threads=threads, trials_s=[])
+def measure(seed, video, count, repeats, encoder, jobs, threads, decoder=None, filters=None):
+    row = dict(encoder=encoder, jobs=jobs, threads=threads, trials_s=[],
+               decoder_threads=decoder or threads, filter_threads=filters or threads)
+    before = os.times()
     try:
         for _ in range(repeats):
-            row["trials_s"].append(trial(seed, video, count, encoder, jobs, threads))
+            row["trials_s"].append(trial(seed, video, count, encoder, jobs, threads, decoder, filters))
+        after = os.times()
+        row["child_cpu_seconds_including_checks"] = (after.children_user+after.children_system
+                                                       -before.children_user-before.children_system)
         elapsed = median(row["trials_s"])
         row.update(status="ok", median_s=elapsed, realtime=count * float(video["duration"]) / elapsed)
     except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
@@ -90,8 +97,13 @@ def main(argv=None):
     for option in ("--jobs", "--threads"):
         p.add_argument(option, nargs="+", default=[1, 2], type=int, choices=range(1, 9),
                        metavar="N", help="one or more values from 1 to 8 (default 1 2)")
-    p.add_argument("--seconds", type=int, default=3, choices=range(1, 31), metavar="N",
-                   help="generated seconds per clip, 1 to 30 (default 3)")
+    p.add_argument("--seconds", type=int, default=3, choices=range(1, 301), metavar="N",
+                   help="generated seconds per clip, 1 to 300 (default 3)")
+    p.add_argument("--decoder-threads", type=ts.positive)
+    p.add_argument("--filter-threads", type=ts.positive)
+    p.add_argument("--clips", type=int, choices=range(1,17))
+    p.add_argument("--quality", action="store_true", help="also compare generated NTSC and PAL pictures")
+    p.add_argument("--quality-only", action="store_true", help="skip throughput trials")
     p.add_argument("--repeat", type=int, default=1, choices=range(1, 6), metavar="N",
                    help="trials per setting, 1 to 5 (default 1)")
     p.add_argument("--videotoolbox", action="store_true", help="also try hardware-only ProRes on macOS")
@@ -102,7 +114,16 @@ def main(argv=None):
         p.error("--output must be a new .json file under an existing directory")
     if not all(shutil.which(tool) for tool in ("ffmpeg", "ffprobe")):
         p.error("ffmpeg and ffprobe are required")
-    count = max(args.jobs)
+    quality = args.quality or args.quality_only
+    if quality:
+        if not args.output:
+            args.output = Path(tempfile.mkdtemp(prefix="TapeShift-quality-"))/"scores.json"
+        page = args.output.with_suffix(".quality.html")
+        if page.exists() or page.is_symlink():
+            p.error("quality HTML already exists")
+    count = args.clips or max(args.jobs)
+    if not args.quality_only and count < max(args.jobs):
+        p.error("--clips must be at least the largest job count")
     rows = []
     encoders = [CPU]
     report = dict(system=platform.system(), os_version=platform.mac_ver()[0] or platform.release(),
@@ -110,30 +131,49 @@ def main(argv=None):
                   repeats=args.repeat, rows=rows, videotoolbox_requested=args.videotoolbox)
     try:
         report["ffmpeg"] = subprocess.check_output(["ffmpeg", "-version"], text=True).splitlines()[0]
-        if args.videotoolbox:
-            if platform.system() == "Darwin" and VT in subprocess.check_output(
-                    ["ffmpeg", "-hide_banner", "-encoders"], text=True).split():
+        hardware = False
+        if args.videotoolbox or quality:
+            problem = ts.hardware_probe()
+            hardware = problem is None
+            if hardware:
                 encoders.append(VT)
             else:
-                rows.append(dict(encoder=VT, status="unavailable"))
-                print("VideoToolbox unavailable on this platform or FFmpeg build.")
+                rows.append(dict(encoder=VT, status="unavailable", error=problem))
+                print(problem)
         with tempfile.TemporaryDirectory(prefix="tapeshift-bench-") as work:
-            seed = Path(work, "seed.avi")
-            video = fixture(seed, args.seconds)
-            report.update(frames_per_clip=int(video["nb_frames"]), seconds_per_clip=float(video["duration"]))
-            for config in product(encoders, dict.fromkeys(args.jobs), dict.fromkeys(args.threads)):
-                row = measure(seed, video, count, args.repeat, *config)
-                rows.append(row)
-                result = row.get("error") or f"{row['median_s']:.2f}s, {row['realtime']:.2f}x realtime"
-                print(f"{config[0]} jobs={config[1]} threads={config[2]}  {result}", flush=True)
+            reserve = (3 << 30 if quality else 0) + (0 if args.quality_only else
+                                                    count*args.seconds*25_000_000)
+            if shutil.disk_usage(work).free < reserve+(1 << 30):
+                raise ValueError("Insufficient benchmark scratch space")
+            if not args.quality_only:
+                seed = Path(work, "seed.avi")
+                video = fixture(seed, args.seconds)
+                report.update(frames_per_clip=int(video["nb_frames"]), seconds_per_clip=float(video["duration"]))
+                for config in product(encoders, dict.fromkeys(args.jobs), dict.fromkeys(args.threads)):
+                    row = measure(seed, video, count, args.repeat, *config,
+                                  args.decoder_threads,args.filter_threads)
+                    rows.append(row)
+                    result = row.get("error") or f"{row['median_s']:.2f}s, {row['realtime']:.2f}x realtime"
+                    print(f"{config[0]} jobs={config[1]} threads={config[2]}  {result}", flush=True)
+            if quality:
+                import tapeshift_quality as qc
+                report["quality"],pictures = qc.run(Path(work),hardware)
+                with page.open("x",encoding="utf-8") as out:
+                    out.write(qc.page(report,pictures))
+                print(page)
         report["suggested_software_flags"] = suggestion(rows)
-        print("Suggested prores_ks settings", report["suggested_software_flags"] or "unavailable")
+        if not args.quality_only:
+            print("Suggested prores_ks settings", report["suggested_software_flags"] or "unavailable")
         if args.output:
             with args.output.open("x", encoding="utf-8") as f:
                 json.dump(report, f, indent=2)
     except (OSError, KeyError, ValueError, subprocess.SubprocessError) as error:
         p.error(str(error))
-    return 0 if report["suggested_software_flags"] else 1
+    if quality and (not hardware or any(not row["audio_equal"] or row["cadence_exceptions"]
+                                         or row["interlaced_frames"] or row["color_exceptions"]
+                                         for row in report["quality"]["rows"])):
+        return 1
+    return 0 if args.quality_only or report["suggested_software_flags"] else 1
 
 
 if __name__ == "__main__":

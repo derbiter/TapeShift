@@ -20,6 +20,8 @@ __pycache__/
 tapeshift_errors_*.log
 tapeshift_failed_files_*.txt
 tapeshift_success_files_*.txt
+tapeshift_encoders_*.txt
+*.quality.html
 
 # Private local audits, media scratch and provenance
 .tapeshift.sqlite3*
