@@ -17,6 +17,7 @@ from time import monotonic
 
 import tapeshift_verify as verify
 import tapeshift_manifest as manifest
+from tapeshift_version import VERSION
 
 PROFILES = {"minidv": ("smpte170m",)*3, "hi8": ("smpte170m",)*3,
             "pal": ("bt470bg", "bt470bg", "gamma28")}
@@ -34,7 +35,8 @@ def positive(value):
 
 def parser():
     p = argparse.ArgumentParser(description=__doc__,
-        epilog="Use verify for archive audits, review to open a saved scan or benchmark for performance tests.")
+        epilog="Use pilot or verify for archive audits, review for a saved scan or benchmark for performance tests.")
+    p.add_argument("--version", action="version", version=f"TapeShift {VERSION}")
     p.add_argument("root", nargs="?", type=Path, help="source folder; prompt if omitted")
     p.add_argument("--retry", type=Path, help="one source path per line (legacy format)")
     p.add_argument("--jobs", type=positive, default=max(1,min(4,(os.cpu_count() or 2)//2)))

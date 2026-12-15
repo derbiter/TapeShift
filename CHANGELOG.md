@@ -1,6 +1,7 @@
 # Changelog
 
-## Unreleased (draft)
+## v2.0.0 (unreleased draft)
+- `--version` and newly created transcode records now share the application version. Schema versions are independent.
 - Multi-root pilots with storage preflight, optional Finder validation and prior inventory comparisons.
 - Multiple decoded matching regions, PCM landmarks, DV timecode checks and experimental Sony index hints.
 - Guided offline review with saved decisions, sampled frame comparisons and optional change highlighting.

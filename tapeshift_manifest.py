@@ -9,6 +9,8 @@ import stat
 import subprocess
 import tempfile
 
+from tapeshift_version import VERSION
+
 LEGACY = "tapeshift.transcode/1"
 SCHEMA = "tapeshift.transcode/2"
 MAX_BYTES = 65536
@@ -42,7 +44,7 @@ def media(path, file, video, meta, sha):
 
 
 def make_record(source, derivative, settings, frame_check, duration_check):
-    return dict(schema=SCHEMA, tapeshift="2.0-dev", created_utc=datetime.now(timezone.utc).isoformat(),
+    return dict(schema=SCHEMA, tapeshift=VERSION, created_utc=datetime.now(timezone.utc).isoformat(),
                 ffmpeg=ffmpeg_version(), source=source, derivative=derivative, settings=settings,
                 checks=dict(output_frames_positive="passed", audio_stream_count="passed",
                             prores_profile="passed", pixel_format="passed", dimensions="passed",

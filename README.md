@@ -1,4 +1,6 @@
-# TapeShift
+# TapeShift 2.0.0
+
+Development version on the archive verification branch. Run `./tapeshift.sh --version` to check your checkout.
 
 TapeShift converts DV and AVI captures into ProRes HQ masters and proxies.
 Its experimental read-only verifier compares original captures and derivatives,
