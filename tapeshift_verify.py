@@ -695,10 +695,22 @@ def provenance(clips,idx,root,pairs,expected=()):
         evidence = [p for p in pairs if name in (p["a"],p["b"])
                     and (p["a"] in by_name or p["b"] in by_name)]
         matched = {p["b"] if p["a"] == name else p["a"] for p in evidence}
+        # A partial alternate capture may also match. Surface full-track
+        # corroboration separately without hiding the other video overlaps.
+        def pcm_key(c):
+            if not c.audio or any(not t["sha256"] or not any(t.get("windows",[])) for t in c.audio):
+                return None
+            return tuple((t["sha256"],t["samples"],t["rate"],t["channels"],t["layout"])
+                         for t in c.audio)
+        track_key = pcm_key(d)
+        corroborated = sorted(n for n in matched if track_key and pcm_key(by_name[n])==track_key)
         recorded = d.manifest.get("status") == "verified"
         if recorded:
             candidates = [by_name[n] for n in d.manifest["source_matches"] if n in by_name]
             reason = "manifest verified"
+        elif corroborated:
+            candidates = [by_name[n] for n in corroborated]
+            reason = "video overlap and full PCM hash"
         elif matched:
             candidates = [by_name[n] for n in sorted(matched)]
             reason = "content overlap only"
@@ -708,6 +720,7 @@ def provenance(clips,idx,root,pairs,expected=()):
         row = dict(derivative=name, candidates=[str(s.path.relative_to(root)) for s in candidates],
                    status="unresolved in scan scope" if not candidates else
                    "ambiguous" if len(candidates)>1 else reason, basis=reason)
+        row["other_overlaps"] = sorted(matched-set(row["candidates"]))
         if len(candidates)==1:
             s=candidates[0]
             if s.rate and d.rate:
@@ -734,7 +747,7 @@ def provenance(clips,idx,root,pairs,expected=()):
     for s in sources:
         source_name = str(s.path.relative_to(root))
         related_names = {r["derivative"] for r in rows if r.get("candidates") == [source_name]
-                         and r["basis"] in ("manifest verified", "content overlap only")}
+                         and r["basis"] in ("manifest verified", "video overlap and full PCM hash")}
         related = [d for d in derivative if str(d.path.relative_to(root)) in related_names]
         sidecars=[str(p.relative_to(root)) for p in idx if p.parent==s.path.parent and p.stem.casefold()==s.path.stem.casefold()]
         variants = {d.variant for d in related}

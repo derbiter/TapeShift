@@ -145,6 +145,45 @@ def summary(report):
                 recovery_pairs=sum(bool(p.get("recovery_review")) for p in pairs))
 
 
+def recovery(pair, clips):
+    """Use flanking exact runs for local mapping across a multi-offset pair.
+
+    Different offsets bound a review window but cannot locate individual
+    counterpart frames. Never extrapolate across an edit or a capture reset.
+    """
+    if pair["type"] != "multiple matching regions":
+        return
+    for side, peer in (("a","b"),("b","a")):
+        here, other = clips[pair[side]], clips[pair[peer]]
+        if any(c["variant"]!="source" or c["dv"].get("frames_checked")!=c["frames"]
+               or c["dv"]["status"] not in ("checked","review") for c in (here,other)):
+            continue
+        regions = sorted((r for r in pair["regions"] if r["kind"]=="decoded"),
+                         key=lambda r:r[side][0])
+        for left,right in zip(regions,regions[1:]):
+            start,end = left[side][1],right[side][0]
+            target,stop = left[peer][1],right[peer][0]
+            if start>=end or target>=stop:
+                continue
+            for kind,ranges in here["dv"]["ranges"].items():
+                if kind not in ("video_sta","dif_structure","audio_errors"):
+                    continue
+                affected = [[max(a,start),min(b,end)] for a,b in ranges if a<end and start<b]
+                if not affected:
+                    continue
+                common = end-start == stop-target
+                if common:
+                    inspect = [[a-start+target,b-start+target] for a,b in affected]
+                else:
+                    inspect = [[target,stop]]
+                findings = {key:intervals for key,intervals in other["dv"]["ranges"].items()
+                            if any(a<y and x<b for a,b in intervals for x,y in inspect)}
+                pair["recovery_review"].append(dict(
+                    affected=side, kind=kind, affected_ranges=affected, inspect=peer,
+                    inspect_ranges=inspect, mapping="flanking offset" if common else "unequal gaps",
+                    peer_markers=sorted(findings), other_issues=bool(other["issues"])))
+
+
 def explain(report):
     lookup = {c["path"]:c for c in report["clips"]}
     comparisons = defaultdict(list)
@@ -152,6 +191,7 @@ def explain(report):
         sides = [lookup[p[key]] for key in ("a","b")]
         for c in sides:
             comparisons[c["path"]].append(i)
+        recovery(p,lookup)
         if p.get("recovery_review"):
             p["recovery_limit"] = ("Review aligned ranges only. A derivative cannot replace an original. "
                                    "Mismatched counters or missing frames can shift these estimates.")

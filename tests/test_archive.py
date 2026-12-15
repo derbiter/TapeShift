@@ -84,6 +84,23 @@ class EvidenceTests(unittest.TestCase):
         self.assertEqual(p["recovery_review"][0]["other_frames"],[10,11])
         self.assertFalse(p["verified"])
 
+    def test_multi_offset_damage_in_both_directions(self):
+        def clip(name, ranges):
+            return dict(path=name,variant="source",frames=40,issues=["STA"],
+                        dv=dict(status="review",frames_checked=40,ranges=dict(video_sta=ranges)))
+        pair=dict(a="left",b="right",type="multiple matching regions",verified=False,
+                  recovery_review=[],regions=[
+                      dict(a=[0,10],b=[0,10],kind="decoded"),
+                      dict(a=[11,20],b=[11,20],kind="decoded"),
+                      dict(a=[22,30],b=[23,31],kind="decoded")])
+        report=dict(clips=[clip("left",[[10,11]]),clip("right",[[21,22]])],pairs=[pair])
+        review.explain(report)
+        a,b=pair["recovery_review"]
+        self.assertEqual(a["inspect_ranges"],[[10,11]])
+        self.assertEqual(a["peer_markers"],[])
+        self.assertEqual(b["mapping"],"unequal gaps")
+        self.assertEqual(b["inspect_ranges"],[[20,22]])
+
     def test_sample_offset_change(self):
         from tapeshift_audio import sample_offsets
         with tempfile.TemporaryDirectory() as folder:

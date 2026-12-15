@@ -88,7 +88,9 @@ Use the same original archive and audit paths. Keep the hidden
   Use `--previews N` to choose 0 through 48.
 * Checks [transcode records](MANIFEST.md) against scanned hashes. Legacy
   files may have content overlaps or name-only hints. Neither proves lineage.
-  A source outside the scope stays unresolved. No variants are assumed.
+  Complete non-silent PCM hash agreement can narrow video matches.
+  Other overlaps remain visible. A source outside the scope stays unresolved.
+  No variants are assumed.
   Repeat `--expect interlaced`, `--expect deinterlaced` or `--expect proxy`
   to list variants absent from identified associations. Treat apparent
   truncation, including exports near the legacy 19:45 cap, as a review item.
@@ -114,7 +116,10 @@ complementary good segments, retain both and inspect those ranges separately.
 Decoded-only candidates are limited to supported integer PCM in non-DV
 streams. Retain DV unless the entire file matches another copy. Byte matches
 still require integrity review. A longer capture with damage cannot serve as
-a clean keeper. Check each recovery hint before interpreting a counterpart.
+a clean keeper. In multi-offset DV comparisons, two exact runs can bracket
+an event. Equal gaps support a local alignment hypothesis. Unequal gaps
+only identify a window to inspect. A counterpart without a recorded marker
+can still be damaged. Listen and inspect each range before making decisions.
 
 ### Reading the HTML report
 
