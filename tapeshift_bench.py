@@ -139,7 +139,7 @@ def main(argv=None):
         p.error("--clips must be at least the largest job count")
     rows = []
     encoders = [CPU]
-    report = dict(system=platform.system(), os_version=platform.mac_ver()[0] or platform.release(),
+    report = dict(tapeshift=ts.VERSION, system=platform.system(), os_version=platform.mac_ver()[0] or platform.release(),
                   architecture=platform.machine(), logical_cpus=os.cpu_count(), clips=count,
                   repeats=args.repeat, rows=rows, videotoolbox_requested=args.videotoolbox)
     try:

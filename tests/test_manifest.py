@@ -85,7 +85,7 @@ class TranscodeManifestTests(unittest.TestCase):
                 self.assertEqual(data["derivative"]["frames"], 10)
                 self.assertEqual(data["checks"]["frame_count"], "passed")
                 self.assertIn("ffmpeg version", data["ffmpeg"])
-                self.assertEqual(data["tapeshift"], "2.0.0")
+                self.assertEqual(data["tapeshift"], "2.0.0-dev.1")
                 self.assertEqual(m.verify_records(root, [clip(src), clip(output)])[0]["status"], "verified")
             self.assertEqual(t.encode(src, args)[0], "skipped")
             self.assertEqual(original_records, [m.sidecar(out).read_bytes() for out in (master, proxy)])

@@ -20,7 +20,7 @@ audio codec and optional duration cap. Encoding reads each source once for its
 digest, then reads back each new MOV for its digest. The extra I/O can matter on
 network drives. Record filenames and hashes may be private.
 
-Version 2 adds the TapeShift development version, stream color and aspect
+Schema 2 records the application version from `./tapeshift.sh --version`, stream color and aspect
 facts, track summaries, actual and requested encoders, fallback reason and
 thread settings. A fallback reason is a classification to avoid embedding
 private error paths. Version 1 records remain readable. Do not fabricate
