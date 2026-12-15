@@ -26,6 +26,16 @@ chmod +x tapeshift.sh
 ./tapeshift.sh --color-profile pal
 ```
 
+## Archive verification (experimental)
+Audit existing captures and derivatives without modifying them. Requires Python 3.10+ and FFmpeg/FFprobe (FFmpeg 6+ recommended).
+
+```bash
+./tapeshift.sh verify "/Volumes/Archive/Tape 01" --output "$HOME/Desktop/Tape01-audit"
+open "$HOME/Desktop/Tape01-audit/report.html"
+```
+
+The output directory must be new and outside the scanned archive. The report includes original AVI/DV and IDX inventory, filename associations, exact file/frame/audio comparisons, possible partial overlaps, integrity findings, and conservative keeper suggestions. See [the verification guide](VERIFY.md) for interpretation, limitations, and testing. No cleanup, tagging, or source deletion is implemented.
+
 ## Requirements
 - macOS 15.5+
 - FFmpeg (with prores_ks), e.g. `brew install ffmpeg`

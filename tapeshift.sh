@@ -2,6 +2,13 @@
 
 set -e
 
+# The archival verifier is independent of the transcoder and read-only.
+if [[ "${1:-}" == "verify" || "${1:-}" == "--verify" ]]; then
+  shift
+  SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+  exec python3 "$SCRIPT_DIR/tapeshift_verify.py" "$@"
+fi
+
 # === DEFAULT CONFIGURATION ===
 APP_NAME="TapeShift"
 VERSION="v1.3.1"
@@ -54,6 +61,7 @@ print_help() {
   cat <<EOF
 $APP_NAME $VERSION
 Usage: $(basename "$0") [options]
+       $(basename "$0") verify ROOT --output NEW_REPORT_DIRECTORY
 
 TapeShift – DV/MiniDV/Hi8 batch transcoder for macOS
 

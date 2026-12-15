@@ -11,3 +11,7 @@ dv_success_files_*.txt
 *.swo
 .idea/
 .vscode/
+
+# Python verification
+__pycache__/
+*.py[cod]
