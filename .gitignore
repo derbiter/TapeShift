@@ -11,3 +11,35 @@ dv_success_files_*.txt
 *.swo
 .idea/
 .vscode/
+
+# Python verification
+__pycache__/
+*.py[cod]
+
+# Current transcode logs
+tapeshift_errors_*.log
+tapeshift_failed_files_*.txt
+tapeshift_success_files_*.txt
+tapeshift_encoders_*.txt
+*.quality.html
+
+# Private local audits, media scratch and provenance
+.tapeshift.sqlite3*
+report.html
+report.json
+review-*.html
+motion-*/
+tapeshift-av/
+av-*/
+*.mp4
+*.m4a
+*.review.html
+TapeShift-review-*.json
+TapeShift-events-*.csv
+TapeShift-bench-*.json
+*.mov.tapeshift.json
+*.mov.tmp
+.tapeshift-*.json.tmp
+*.pcm
+*.gray
+work-*/**.partial

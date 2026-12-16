@@ -1,0 +1,37 @@
+.inspect-wrap{display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin-top:10px}
+.inspect-wrap>details{flex:1 1 320px;margin:0;min-width:0}
+.inspect-wrap>details[open]{flex-basis:100%}
+.inspect-wrap>details[open]+button{display:none!important}
+#originals,#availability{background:#fff;border:1px solid var(--line);font-size:14px;border-radius:10px}
+#originals>summary,#availability>summary,.source-check>summary{padding:10px 14px}
+#originals>summary span{color:var(--muted);margin-left:8px}
+#availability{font-size:13px;margin:8px 0}
+#availability p,#originals p{color:var(--muted);margin:6px 14px 12px}
+#availability ul,#originals ul{padding:0 14px;list-style:none}
+#availability li,#originals li{border-top:1px solid var(--line);padding:10px 0}
+#availability li{display:flex;gap:10px;align-items:center}
+#availability .go-item{flex:0 0 84px;padding:5px}
+#events-csv{margin:0 14px 4px}
+#events-csv+small{display:block;margin:0 14px 12px;color:var(--muted)}
+.source-check{margin:8px 12px;background:#f6f9f8}
+.source-check>summary{font-weight:600}
+.source-check>summary b{display:inline-block;margin-right:7px;font-size:12px;background:#fff0d4;color:#884400;border-radius:5px;padding:3px 7px}
+.source-check[data-priority="High"]>summary b{color:#923611;background:#ffdfcd}
+.source-check[data-priority="Metadata"]>summary b{color:#39515c;background:#dfe9ee}
+.source-check details{margin:8px 12px}
+.source-check details>summary{padding:9px 13px;color:var(--teal);font-weight:600}
+.source-check code.location{display:block;white-space:pre-wrap;overflow-wrap:anywhere;font-weight:400;margin:5px 0 3px}
+.source-check details>code.location,.source-check details>.go-item{margin:4px 14px 9px}
+.source-jumps{display:flex;gap:8px;flex-wrap:wrap;margin:0 14px 12px}
+.dv-event{display:grid;gap:3px;border-top:1px solid var(--line);padding:9px 13px}
+.dv-event>span{font:13px/1.45 ui-monospace,monospace}
+.dv-event>small,.listen small{font-size:13px;color:var(--muted)}
+.listen{padding:14px;background:var(--paper);border-radius:12px;border:1px solid var(--line);clear:both;margin-bottom:10px}
+.listen audio{width:100%;display:block;margin:10px 0}
+@media(max-width:600px){
+  #originals>summary span{display:block;margin:5px 0 0 14px}
+  .source-check,.source-check details{margin:7px}
+  #originals>summary,#availability>summary,.source-check>summary{padding:9px}
+  .source-check code.location{font-size:12px}
+  .inspect-wrap>button{width:100%}
+}

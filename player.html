@@ -1,0 +1,46 @@
+<div id="player" hidden>
+  <div class="segments" role="group" aria-label="Available excerpts"></div>
+  <div class="motion-screen">
+    <video id="vid" playsinline preload="auto" aria-label="A on the left and B on the right, synchronized"></video>
+    <button id="viewplay" aria-label="Play or pause both pictures"></button>
+    <span id="sideA">A</span><span id="sideB">B</span>
+  </div>
+  <div class="transport">
+    <div class="legend"><output id="clock"></output><button id="cue">Go to change</button></div>
+    <div class="track">
+      <div id="rail"><canvas id="waves" hidden width="1440" height="116"></canvas>
+        <div id="played"></div><div id="ranges"></div><div id="cursor"></div>
+      </div>
+      <input type="range" id="time" min="0" step="1" value="0" aria-label="Scrub both recordings by frame">
+    </div>
+    <div class="transport-row">
+      <div class="buttons">
+        <button id="play">▶ Play</button>
+        <button id="stepBack" title="Previous frame (left arrow)" aria-label="Previous frame">Ⅰ◀</button>
+        <button id="stepNext" title="Next frame (right arrow)" aria-label="Next frame">▶Ⅰ</button>
+        <select id="speed" aria-label="Playback speed">
+          <option value="1">1×</option><option value="0.5">0.5×</option><option value="0.25">0.25×</option>
+        </select>
+        <label><input type="checkbox" id="loop" checked> Loop</label>
+      </div>
+      <div class="buttons">
+        <select id="audioTrack" aria-label="Select audio track"></select>
+        <div id="listen" role="group" aria-label="Select one recording to hear">
+          Listen to <button id="hearA">A</button><button id="hearB">B</button>
+          <button id="alternate">Play A then B</button>
+          <button id="waveToggle" aria-pressed="false">Waves</button>
+        </div>
+        <button id="replay">Replay</button>
+      </div>
+    </div>
+  </div>
+  <p id="playError" role="alert" hidden></p>
+  <p id="coverage"></p>
+  <p id="trackInfo"></p>
+  <details id="exact" hidden><summary>Find differences in decoded frames</summary>
+    <div class="tools"><button id="priorStill">Previous still</button><output id="stillCount"></output>
+      <button id="nextStill">Next still</button></div>
+    <div class="views"><img id="stillA" alt="A"><img id="stillB" alt="B"></div>
+    <p>Source frames converted to RGB before deinterlacing. Confirm field order and color in the original.</p>
+  </details>
+</div>
