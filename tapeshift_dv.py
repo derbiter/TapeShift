@@ -12,6 +12,9 @@ SECTION = bytes(x >> 5 for x in range(256))
 NIBBLE = bytes(x >> 4 for x in range(256))
 AUDIO_ERRORS = {0: b"\x80\x00" * 36, 1: b"\x80\x80\x00" * 24}
 EVENT_LIMIT = 100
+# DV25 samples per channel before the AAUX AF_SIZE increment, indexed by
+# 48, 44.1 and 32 kHz (FFmpeg AVDVProfile, libavcodec/dv_profile.c).
+MIN_SAMPLES = {10: (1580, 1452, 1053), 12: (1896, 1742, 1264)}
 
 
 def timecode(frame, ntsc):
@@ -36,7 +39,33 @@ def timecode(frame, ntsc):
     return None
 
 
-def _inspect(stream, sequences, result):
+def _linear_audio(frame, packs, sequences):
+    """Consistent two-channel 16-bit AAUX source data only."""
+    formats = {(frame[p+6] & 31, (frame[p+7] >> 3) & 7, frame[p+4] & 63) for p in packs}
+    if len(formats) == 1:
+        kind, freq, extra = formats.pop()
+        if kind == 0 and freq < 3:
+            samples = MIN_SAMPLES[sequences][freq]+extra
+            if samples <= sequences*9*18:
+                return freq, samples
+
+
+def _channel_counts(errors, sequences, samples):
+    """DV25 audio shuffle in per-channel sample units, excluding tail padding."""
+    half = sequences//2
+    stride = 9*half
+    totals = [0,0]
+    for block in errors:
+        seq, j = divmod(block,9)
+        channel, row = divmod(seq,half)
+        # Each sequence has three triplets spaced a third of a stride apart.
+        # This is FFmpeg's dv_audio_shuffle525/625 with channel parity removed.
+        first = (3*row-5*(j//3)) % (3*half) + (j%3)*3*half
+        totals[channel] += min(36,(samples-first+stride-1)//stride)
+    return totals
+
+
+def _inspect(stream, sequences, result, picture_repeats=()):
     size = sequences * 12000
     section_ids, block_ids = SECTIONS * sequences, NUMBERS * sequences
     seq_ids = bytes(i for i in range(sequences) for _ in range(150))
@@ -56,13 +85,16 @@ def _inspect(stream, sequences, result):
         elif not result["notes"]:
             result["notes"].append(f"DV event details limited to the first {EVENT_LIMIT} findings.")
 
-    previous = None
+    previous = previous_audio = None
+    invalid_samples = [0,0]
+    repeated = []
     result["ranges"] = {}
     while frame := stream.read(size):
         n = result["frames_checked"]
         if len(frame) != size:
             raise ValueError(f"short DV frame {n} ({len(frame)} of {size} bytes)")
         result["frames_checked"] += 1
+        prior_audio, previous_audio = previous_audio, None
         if (frame[0::80].translate(SECTION) != section_ids or frame[1::80].translate(NIBBLE) != seq_ids
                 or frame[2::80] != block_ids or any(x >> 7 != int(sequences == 12) for x in frame[3::12000])):
             event("dif_structure")
@@ -87,19 +119,52 @@ def _inspect(stream, sequences, result):
             counts["video_blocks"] += sum(flagged.values())
             event("video_sta", sta={f"{k:X}": v for k, v in sorted(flagged.items())})
         # AAUX Source pack specifies linear 16-bit or nonlinear 12-bit DV.
-        modes = {frame[p+7] & 7 for p in audio if frame[p+3] == 0x50}
+        packs = [p for p in audio if frame[p+3] == 0x50]
+        modes = {frame[p+7] & 7 for p in packs}
         if not modes:
             counts["no_aaux_source"] += 1
         elif modes not in ({0}, {1}):
             event("ambiguous_aaux")
         else:
-            marker = AUDIO_ERRORS[modes.pop()]
-            errors = sum(frame.startswith(marker, p+8) for p in audio)
+            mode = modes.pop()
+            marker = AUDIO_ERRORS[mode]
+            errors = [i for i,p in enumerate(audio) if frame.startswith(marker, p+8)]
+            # Gather payloads only on either side of a repeated picture. No
+            # extra read or hashing pass over the archive is necessary.
+            compare = n+1 < len(picture_repeats) and picture_repeats[n+1]
+            if not errors and not compare and prior_audio is None:
+                continue
+            fmt = _linear_audio(frame,packs,sequences) if mode == 0 else None
             if errors:
-                counts["audio_blocks"] += errors
-                event("audio_errors", blocks=errors)
+                counts["audio_blocks"] += len(errors)
+                if fmt:
+                    channels = _channel_counts(errors,sequences,fmt[1])
+                    event("audio_errors", blocks=len(errors),invalid_samples_by_channel=channels)
+                    if invalid_samples is not None:
+                        invalid_samples = [a+b for a,b in zip(invalid_samples,channels)]
+                else:
+                    event("audio_errors", blocks=len(errors))
+                    invalid_samples = None
+            elif fmt:
+                # The first 16 words per block are active even at 32 kHz.
+                # Ignore silence and constant fills, including padded silence.
+                if not any(frame[p+8:p+40] != frame[p+8:p+10]*16 for p in audio):
+                    continue
+                payload = (fmt,b"".join(frame[p+8:p+80] for p in audio))
+                if payload == prior_audio:
+                    if repeated and repeated[-1][1] == n:
+                        repeated[-1][1] = n+1
+                    else:
+                        repeated.append([n,n+1])
+                if compare:
+                    previous_audio = payload
     if not result["frames_checked"]:
         raise ValueError("no complete DV frames")
+    if repeated and len(picture_repeats) == result["frames_checked"]:
+        result["repeated_av_frames"] = repeated
+    if counts["audio_blocks"] and invalid_samples is not None:
+        result["invalid_samples_by_channel"] = invalid_samples
+        counts["invalid_audio_samples"] = sum(invalid_samples)
     for key, reason in (("dif_structure", "invalid DIF layout"), ("video_sta", "nonzero video STA"),
                         ("audio_errors", "invalid embedded audio blocks"),
                         ("ambiguous_aaux", "inconsistent or unsupported AAUX quantization")):
@@ -112,7 +177,7 @@ def _inspect(stream, sequences, result):
                                "Embedded audio unchecked there. AVI may store audio separately.")
 
 
-def analyze(path, video):
+def analyze(path, video, picture_repeats=()):
     """Return JSON-safe findings. Frame numbers are zero-based encoded DV ordinals."""
     path = Path(path)
     result = dict(status="not_applicable", frames_checked=0, counts=Counter(), issues=[], notes=[], events=[])
@@ -125,18 +190,19 @@ def analyze(path, video):
     try:
         if path.suffix.lower() == ".dv":
             with path.open("rb") as stream:
-                _inspect(stream, sequences, result)
+                _inspect(stream, sequences, result, picture_repeats)
         else:
             # Stream copy unwraps AVI without allocating a second file or decoding pixels.
             cmd = ["ffmpeg", "-nostdin", "-v", "error", "-xerror", "-protocol_whitelist", "file,pipe",
                    "-i", str(path), "-map", "0:v:0", "-c:v", "copy", "-f", "rawvideo", "pipe:1"]
             with subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                   stderr=subprocess.DEVNULL) as process:
-                _inspect(process.stdout, sequences, result)
+                _inspect(process.stdout, sequences, result, picture_repeats)
                 if process.wait():
                     raise ValueError("FFmpeg could not extract the complete DV stream")
         result["status"] = "review" if result["issues"] else "checked"
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        result.pop("repeated_av_frames", None)
         result["status"] = "incomplete"
         result["issues"].append(f"DV check incomplete: {exc}")
     return result

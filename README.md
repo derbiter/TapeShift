@@ -30,10 +30,14 @@ running FFmpeg or repeating the scan. The archive can stay disconnected.
 Keep the HTML beside its private `tapeshift-av/` folder for offline playback.
 Without playable assets, use the stills and frame cues.
 
-**Start with the two paths.** Originals are compared with other originals
-and always kept. Exports are compared within their own group, such as two
-interlaced masters. An AVI and its ProRes export can be linked in the
-provenance checks. They never compete for a keeper.
+**Start with [Originals to inspect](QC.md#originals-to-inspect)** if the
+scan found problems. Open a capture to see when to look or listen, which
+exports may be linked and where another capture might help. Several exports
+can share one source problem. Keep every original and its sidecars.
+
+**Check both paths before choosing.** TapeShift compares originals with
+originals and exports with the same type of export. An AVI and its ProRes
+render can be linked in provenance checks. They never compete for a keeper.
 
 Choose **Keep both**, **Flag for inspection** or **Decide later** on
 uncertain pairs. Only verified exports can be flagged as duplicates or
@@ -50,13 +54,15 @@ With the drives mounted, select the folders TapeShift may read. Repeat
   --media-root "/Volumes/Tapes/Card A" --media-root "/Volumes/Edits/Exports" --open
 ```
 
-TapeShift checks selected files against their saved SHA-256 before preparing
-short, synchronized A/B movies. It writes a new page outside the archive.
-Use `--item 2 --context 4` to focus on the second review item with more
-context. Creating movies requires FFmpeg with libx264 and AAC. The default
-playback limits are 24 excerpts and 96 MiB per page. Byte-identical files
-need no movies. See [visual review](QC.md) for missing previews, inspecting
-subtle differences and restoring decisions.
+TapeShift checks selected files against their saved SHA-256 and writes a
+new page outside the archive. It makes short, synchronized A/B movies and
+can play an isolated DV audio warning from a single original. Byte-identical
+files need no preview. Creating movies requires FFmpeg with libx264 and AAC.
+
+Playback defaults to 96 MiB per page. Add `--av-max-mib 256` to allow more
+excerpts, including when reopening a saved scan. Use `--item 2 --context 4`
+to generate playback just for the second item with more context. See
+[visual review](QC.md) for timing, preview limits and saved decisions.
 
 ## Start a read-only pilot
 

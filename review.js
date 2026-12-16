@@ -40,6 +40,45 @@
     setTimeout(() => target.scrollIntoView({block: 'start'}), 0);
   });
 
+  function download(content, name, type) {
+    const url = URL.createObjectURL(new Blob([content], {type}));
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = name;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url),30000);
+  }
+  const digest = document.querySelector('meta[name="tapeshift-report"]').content;
+  const csv = byId('events-csv');
+  if (csv) csv.onclick = () => {
+    // Keep full paths and embedded punctuation intact in spreadsheet programs.
+    const field = value => {
+      const s = String(value);
+      return '"' + (/^\s*[=+\-@]/.test(s) ? "'" : '') + s.replace(/"/g,'""') + '"';
+    };
+    const rows = [['Original path','Priority','Event','First frame','End frame (exclusive)',
+      'Time in','Time out (exclusive)','Evidence','Action']];
+    for (const source of all('.source-check')) {
+      const name = source.querySelector('summary code').textContent;
+      for (const e of all('.dv-event[data-kind]',source)) {
+        rows.push([name,source.dataset.priority,e.querySelector('b').textContent,
+          e.dataset.start,e.dataset.end,e.dataset.in,e.dataset.out,e.querySelector('small').textContent,
+          source.querySelector('p').textContent]);
+      }
+    }
+    download('\uFEFF'+rows.map(row => row.map(field).join(',')).join('\r\n')+'\r\n',
+      'TapeShift-events-'+digest.slice(0,10)+'.csv','text/csv;charset=utf-8');
+  };
+  const listening = all('.listen audio');
+  for (const audio of listening) {
+    audio.onplay = () => listening.forEach(peer => {if (peer !== audio) peer.pause();});
+    audio.onerror = () => {
+      audio.nextElementSibling.textContent = 'Could not play the saved audio. Keep the playback folder beside the page or rebuild the excerpt.';
+    };
+  }
+
   const cards = all('.question');
   setupDifferences();
   if (!cards.length) {
@@ -47,7 +86,6 @@
     return;
   }
   const playback = makePlayer();
-  const digest = document.querySelector('meta[name="tapeshift-report"]').content;
   const ids = cards.map(c => c.dataset.key);
   const key = 'TapeShift/2/' + digest;
   const hint = byId('status'), jump = byId('jump');
@@ -139,6 +177,7 @@
     const done = votes.length - count('Pending') - count('Decide later');
     byId('bar').value = done;
     byId('progress').textContent = done + ' of ' + cards.length + ' decided' + (count('Decide later') ? ' · ' + count('Decide later') + ' later' : '');
+    listening.forEach(audio => audio.pause());
     playback(cards[i]);
     byId('finish').hidden = !finish;
     byId('choices').hidden = finish;
@@ -193,6 +232,13 @@
       show(nextOpen(current));
     };
   });
+  for (const button of all('.go-item')) button.onclick = () => {
+    for (const id of ['originals','availability']) {
+      if (byId(id)) byId(id).open = false;
+    }
+    show(Number(button.dataset.item));
+    cards[current].scrollIntoView({block:'start'});
+  };
   byId('prev').onclick = () => show(current-1);
   byId('next').onclick = () => show(current+1 === cards.length ? nextOpen(current) : current+1);
   byId('choices').onclick = () => show(cards.length);
@@ -217,14 +263,7 @@
       notes:all('.file small',card).map(el => el.textContent)
     }));
     data.notice = 'Review notes only. No changes to recordings or tags. No approval for deletion.';
-    const url = URL.createObjectURL(new Blob([JSON.stringify(data,null,2)], {type:'application/json'}));
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = 'TapeShift-review-' + digest.slice(0,10) + '.json';
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    setTimeout(() => URL.revokeObjectURL(url),30000);
+    download(JSON.stringify(data,null,2),'TapeShift-review-'+digest.slice(0,10)+'.json','application/json');
     hint.textContent = 'Check your downloads. This file contains private paths.';
   };
   byId('load').onclick = () => byId('file').click();

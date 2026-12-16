@@ -268,7 +268,10 @@ class MediaTests(unittest.TestCase):
         first,second = entry(1),entry(2)
         with patch.object(motion,"questions",return_value=cards):
             motion._receipt(folder,motion._identity(self.r),{0:first})
-            self.assertEqual(motion.restore(self.r,self.audit)[0]["samples"][0]["cue"],1)
+            old = motion.restore(self.r,self.audit)[0]
+            self.assertEqual(old["samples"][0]["cue"],1)
+            self.assertEqual((old["saved"],old["omitted"]),(2,0))
+            self.assertNotIn("planned",old)
             cards.reverse()
             self.assertEqual(motion.restore(self.r,self.audit),{})
             keys = motion._keys(self.r,cards)

@@ -56,12 +56,13 @@ Use the same original archive and audit paths. Keep the hidden
   --av-previews
 ```
 
-Motion rendering runs after comparisons, integrity checks, Finder validation
+Playback rendering runs after comparisons, integrity checks, Finder validation
 and keeper selection. The output JSON excludes preview media. Without
 `--av-previews` the existing JPEG workflow remains the default. Playback
-defaults to 24 excerpts and 96 MiB per page. Set `--previews 0` to omit
-new stills and movies. Playback uses one renderer at a time, independently
-of scan jobs and transcode threading.
+defaults to 96 MiB per page. Set `--av-max-mib 256` for a larger page
+or `--previews N` for an additional count limit. Zero omits new stills,
+movies and audio excerpts. Playback uses one renderer at a time,
+independently of scan jobs and transcode threading.
 
 The [review guide](QC.md) explains timing, supported audio layouts and
 coverage. To add playback to an existing report, use the explicit
@@ -108,9 +109,11 @@ never change the scan result.
   review can cite the full hash without extracting PCM again. The original
   video-aligned result stands. None of these checks promote a candidate.
 * Inspects [DV25 blocks](DV.md) for structural problems, embedded audio errors
-  and video status markers. A concealed error can be invisible in the decoded
-  image. The [visual report](QC.md) samples up to six still groups by default
-  without playback. Use `--previews N` to choose 0 through 48.
+  and video status markers. Checks repeated pictures for matching repeated
+  embedded audio when timing and format permit. A concealed error can be
+  invisible in the decoded image. Without playback the [visual report](QC.md)
+  samples up to six still groups by default. Use `--previews N` to choose
+  0 through 48.
 * Checks [transcode records](MANIFEST.md) against scanned hashes. Legacy
   files may have content overlaps or name-only hints. Neither proves lineage.
   Complete non-silent PCM hash agreement can narrow video matches.
@@ -150,6 +153,11 @@ only identify a window to inspect. A counterpart without a recorded marker
 can still be damaged. Listen and inspect each range before making decisions.
 
 ### Reading the HTML report
+
+The [originals panel](QC.md#originals-to-inspect) groups potential problems,
+possible recovery comparisons and associated exports by source path. Use
+**Download events CSV** for a private list of measured ranges. An inherited
+source warning alone does not establish that an export failed.
 
 The [guided review](QC.md) highlights selected checks. Only eligible exports
 get a duplicate suggestion. The full report also lists identical originals,

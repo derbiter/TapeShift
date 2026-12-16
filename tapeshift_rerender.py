@@ -251,8 +251,6 @@ def main(argv=None):
     av.validate(p,args)
     if args.av_previews != bool(args.media_root or args.choose):
         p.error("Enrichment requires --av-previews and one or more --media-root DIR or --choose")
-    if not 0 <= args.previews <= av.MAX_CLIPS:
-        p.error("previews must be between 0 and 24")
     try:
         paths = _reports(Path(os.path.abspath((args.report or default_output()).expanduser())))
         for path in paths:
@@ -267,10 +265,10 @@ def main(argv=None):
         output = _destination(path, args.output, report)
         if output.exists():
             raise ValueError("Choose a new HTML file. Existing reviews stay intact.")
-        if args.choose and args.previews:
+        if args.choose and args.previews != 0:
             from tapeshift_pilot import folder
             args.media_root.extend(folder() for _ in range(args.choose))
-        if not args.previews:
+        if args.previews == 0:
             motion = av.notices(report,"Previews were disabled with --previews 0.")
         elif args.media_root:
             from tapeshift_pilot import outside, select_roots
@@ -285,22 +283,23 @@ def main(argv=None):
                                "Reconnect the archive and create previews with --av-previews and --media-root.")
             motion.update(av.restore(report,output.parent,args.av_max_mib,args.previews))
         count = sum(len(entry["samples"]) for entry in motion.values())
-        if not args.previews:
+        if args.previews == 0:
             report["previews"] = []
-        if motion or not args.previews:
+        if motion or args.previews == 0:
             page = qc.report_html(report,saved=True,motion=motion,report_path=path)
-        print(f"{count} local playback excerpts.",file=sys.stderr)
+        if not args.media_root or not count:
+            print(av.usage(motion,args.av_max_mib),file=sys.stderr)
         with os.fdopen(os.open(output, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w", encoding="utf-8") as f:
             f.write(page)
         print(f"Using saved scan {path}", file=sys.stderr)
         stills = len(report["previews"])
         note = "" if args.media_root else " No recordings were opened."
-        print(f"Reused {stills} saved preview{'s' if stills != 1 else ''}.{note}", file=sys.stderr)
+        print(f"Reused {stills} saved still group{'s' if stills != 1 else ''}.{note}", file=sys.stderr)
         print(brief(absolute_report(report)), file=sys.stderr)
         print(output)
         if args.open and sys.platform == "darwin":
             subprocess.run(["/usr/bin/open", str(output)], check=True)
-        if args.media_root and args.previews and not count:
+        if args.media_root and args.previews != 0 and not count:
             print("No playback available. The evidence-only review is still usable.", file=sys.stderr)
             return 1
     except KeyboardInterrupt:

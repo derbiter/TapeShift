@@ -35,6 +35,7 @@ av-*/
 *.m4a
 *.review.html
 TapeShift-review-*.json
+TapeShift-events-*.csv
 TapeShift-bench-*.json
 *.mov.tapeshift.json
 *.mov.tmp

@@ -35,6 +35,29 @@ concealment and errors introduced before DV recording can escape detection.
 Transcoded ProRes cannot supply the original DV status bits. Keep originals
 and compare independent captures when defects matter.
 
+## Repeated pictures and audio
+
+New scans can check whether consecutive identical decoded pictures also
+carry identical, nonconstant embedded audio payloads. Inspect these sections
+for a freeze or loop. Regular motion patterns or periodic sound can repeat
+naturally. An AVI's separately stored PCM can differ from the embedded sound.
+
+In the scan JSON, `events.repeated_av_frames` records zero-based,
+end-exclusive ranges. The initial picture is excluded from the repeated
+count. This check requires supported 16-bit linear DV audio and reliable
+frame mapping. Missing or ambiguous format data, error-filled audio blocks,
+constant audio, irregular cadence and frame count mismatches limit coverage.
+
+For supported 16-bit audio, `dv.invalid_samples_by_channel` and
+`dv.counts.invalid_audio_samples` describe affected sample values in fully
+marked embedded audio blocks. The mapping excludes padding. These counts
+cannot establish the loudness of a click or the condition of a separate
+audio track.
+
+Reopening older HTML or rebuilding it with `review` cannot add these
+measurements. Repeat [the scan](VERIFY.md#resume-or-repeat-a-scan) with
+the original recordings connected. Existing reports remain available.
+
 ## Sony HVR-MRC1
 
 [Sony's operating instructions, page 18](https://pro.sony/s3/cms-static-content/operation-manual/3290149121.pdf#page=18)

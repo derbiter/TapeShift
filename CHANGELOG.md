@@ -9,7 +9,10 @@
 - Multiple decoded matching regions, PCM landmarks, DV timecode checks and experimental Sony index hints.
 - Separate duplicate review for original captures and each type of export. Original copies never count toward potential savings. Source-to-export links stay in provenance checks.
 - Guided offline review with explicit decision buttons, saved choices and magnified frame differences. New reviews require fresh decisions when the questions change.
-- Up to 24 playback excerpts by default with `--av-previews`. The report explains when playback is unavailable or unnecessary.
+- Playback scheduling by storage budget, including offline reopening. The default is 96 MiB per page. `--previews N` adds an optional count limit.
+- Standalone WAV excerpts for eligible DV audio warnings on single originals. The report explains when playback is unavailable or unnecessary.
+- Source inspection priorities, possible recovery comparisons, associated exports grouped by original and downloadable event ranges in CSV.
+- New scans check for repeated pictures accompanied by repeated embedded DV audio and count mapped invalid audio samples where supported.
 - `review --open` rebuilds a page from schema 3 or 4 evidence without rescanning. New schema 4 reports use absolute paths.
 - Searchable evidence, timelines and scope-aware derivative expectations.
 - Optional hardware-only VideoToolbox ProRes, guarded automatic fallback, explicit 10-bit conversion and validated color tags.

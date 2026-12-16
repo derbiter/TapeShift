@@ -69,6 +69,9 @@ Review writes a new `review-*.html` beside the selected JSON unless you
 request a new HTML filename in an existing directory outside the archive.
 On macOS, `--open` launches the page. Otherwise open the printed path.
 The page uses the original scan evidence with the current review rules.
+If playback was saved with a larger budget, pass that budget again, for
+example `./tapeshift.sh review --av-max-mib 256 --open` for the default
+pilot. Reopening can only show previously saved excerpts.
 An older page can have different item numbers and choices. Keep that page
 and your earlier decisions. Reopen the latest review and confirm both
 paths before using `--item N`. Use `--resume` on the pilot command with
@@ -87,11 +90,21 @@ roots can supply media. Use direct paths without symlinks.
   --open
 ```
 
-For the default pilot on macOS, `./tapeshift.sh review --av-previews --choose --open`
-prompts for a folder. Repeat `--choose` for another. Playback defaults to
-24 excerpts within 96 MiB per page. Use `--previews` and `--av-max-mib` to
-change these limits. To focus on one suggestion, use its number in the
-current review for the same JSON. Authorize both paths in that pair.
+For the default pilot on macOS, use the folder picker and allow up to
+256 MiB of playback. Repeat `--choose` to authorize more folders.
+
+```bash
+./tapeshift.sh review --av-previews --choose --av-max-mib 256 --open
+```
+
+This is how to generate excerpts omitted by an older page's 24-excerpt
+limit. Playback now defaults to 96 MiB per page with no page-wide count
+limit. Use `--previews N` only if you also want a count limit. See
+[playback limits](QC.md#storage-and-recovery) for the separate still limits.
+
+To focus on one suggestion, use its number in the current review for the
+same JSON. Authorize both recordings in a pair, or the original alone
+for a single-file audio check.
 
 ```bash
 ./tapeshift.sh review "$audit/report.json" --av-previews \
@@ -106,14 +119,15 @@ still prints the new evidence page if the inputs and output are valid.
 Check individual warnings even when some excerpts succeed.
 If an older review had a different queue, run the playback command above
 once with the drive connected. TapeShift can reuse compatible excerpts
-after checking the recordings. Future offline reviews match each movie to
-its saved scan, pair and A/B order, even if the item number changes.
+after checking the recordings. Future offline reviews match each excerpt
+to its saved scan, source paths and, for movies, A/B order.
 
 For new scans, append `--av-previews` to the pilot command without
 `--preflight`. The JSON is saved before optional playback rendering.
 After an interruption, use that JSON with `review` to finish enrichment
 or repeat the full pilot with `--resume`. Only a new scan refreshes
-Finder tags, inventory and keeper evidence.
+Finder tags, inventory and keeper evidence or adds [DV measurements](DV.md)
+missing from an older report. A scanner change can require fresh decoding.
 
 Keep the page and its adjacent playback directory together. Leave
 `report.json` and `report.html` in the audit for future offline rebuilds.

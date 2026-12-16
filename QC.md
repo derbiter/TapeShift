@@ -5,6 +5,36 @@ use `./tapeshift.sh review --open` for the default pilot or pass an audit
 directory or `report.json` as described in the [pilot guide](PILOT.md).
 This uses saved evidence only. Drives can remain offline.
 
+## Originals to inspect
+
+Open this panel first when it appears. The order suggests where to spend
+your time. Only watching and listening can tell you how noticeable a problem
+is. **Keep all captures and their sidecars.** Two captures can each preserve
+something the other lost.
+
+1. Expand an original and check its full path. Go to a listed time. Watch
+   for freezes, listen for loops and check isolated audio markers with
+   headphones. A timecode reset alone can be a recording boundary.
+2. Choose **Compare originals first** or **Review pair** when available. Check
+   a **Possible alternative** at **its own** time. Look for continuity
+   before, during and after the affected section. **Both flagged** means
+   the same type of marker occurs in both ranges. **Uncertain** calls for
+   separate checks. An **Identical copy** carries the same recorded data.
+   The player opens on a matching DV cue when available. If it starts
+   elsewhere, inspect the listed positions in the full recordings.
+3. Check the associated exports together. The panel groups exports with a
+   single possible source and shows the evidence for each link. Several
+   paths can share a file hash. Check length, full-track audio and the
+   export's own warnings separately. Matching sound can include the same
+   click. Re-exporting from the same capture can reproduce it.
+   **Export checks** lists missing or possibly shortened exports separately.
+
+Use **Download events CSV** for one row per measured range with the full
+path. Keep the CSV private. Frame numbers start at zero. A label showing
+frames 10–12 covers three frames. The exclusive end is 13. Overlapping
+picture and audio events can refer to the same frames. TapeShift never
+repairs or splices recordings.
+
 ## What am I deciding?
 
 Each choice records how you want to follow up. Nothing is moved, deleted
@@ -23,7 +53,6 @@ Use **Decide later** if you need more evidence. **Undo** reverses a choice.
 Use the menu to revisit an item or **Review choices** to see your checklist.
 Original captures are protected even if their bytes match. Choose **Keep both
 originals** to close the item or **Flag for inspection** to follow up.
-Open **Export checks** for missing or possibly shortened exports.
 
 **Save review** downloads a private `TapeShift-review-*.json` with absolute
 paths, reasons and decisions. Use **Load review** with the same scan and
@@ -52,6 +81,8 @@ Add `--av-previews` to `pilot` or `verify` to prepare playback after analysis.
 For an existing scan, use the [enrichment workflow](PILOT.md#add-playback-to-a-saved-pilot).
 The scan and its decisions stay separate from the generated excerpts.
 
+### Paired movies
+
 1. Check the suggestion, evidence and full paths. Play starts from the
    lead-in even when the page opens paused on the first issue. Click a
    picture or press Space to pause. Drag the timeline, use the left and
@@ -72,11 +103,33 @@ The scan and its decisions stay separate from the generated excerpts.
    deinterlacing. They are separate from the original pixel hashes.
    Inspect native YUV, fields and color in a suitable editor when needed.
 
+### Listen to one original
+
+A single original with a [DV audio marker](DV.md) can have a local WAV
+excerpt. **Listen at** gives the original time and the offset into the
+excerpt. Play through that moment. An AVI can store its first exposed
+audio stream separately from its embedded DV blocks. A marker can be
+present even when you hear no click.
+
+Playback requires 16-bit integer PCM, one or two channels at 8–96 kHz,
+reliable timing and matching encoded and decoded frame counts. TapeShift
+preserves sample rate and channel order. With unlabeled channels, confirm
+their assignment in your editor. Uncertain timing or missing samples can
+leave only a frame cue. Check the original for other audio streams.
+
 ### Why is a preview missing?
 
+Expand **Playback**. The excerpt count includes all the clips you can
+play. The paired and audio-only counts tell you how many items have those
+previews. One pair may have several excerpts. Choose an item number to
+inspect a gap. The omitted count only covers known omissions. An older
+cache may record what was saved without recording what was planned.
+
 - **Identical bytes.** Compare the SHA-256 and full paths. No movie is needed.
-- **No reliable alignment.** A single clip or a pair with uncertain timing
-  may have no synchronized sample. Check the indicated moments separately.
+- **No reliable alignment.** Unequal gaps or uncertain timing can prevent
+  synchronized playback. Inspect the indicated moments separately.
+- **One recording.** Only eligible DV audio warnings get standalone sound.
+  Other single-file checks can use stills or timing notes.
 - **No playback saved.** Offline reopening only reuses existing assets.
   Connect the drive and [add playback](PILOT.md#add-playback-to-a-saved-pilot).
   Check the new item number first if you have an older report.
@@ -111,7 +164,7 @@ prove that any file is redundant.
   rates. DV markers are estimates. Clock resets, unequal gaps, cadence
   problems and mixed rates can prevent a trustworthy comparison. TapeShift
   withholds unsafe pairings. Inspect the full evidence and originals.
-- The renderer supports up to four mono or stereo streams per side with
+- The A/B renderer supports up to four mono or stereo streams per side with
   known timing and channel layout. It keeps relative levels, channel order,
   native sample rates and track offsets. It never pads short audio.
   Unsupported layouts, missing timing and early ends are called out.
@@ -124,16 +177,23 @@ prove that any file is redundant.
 
 ### Storage and recovery
 
-`--av-previews` allows up to 24 excerpts by default. A scan without playback
-defaults to six still groups. `--previews N` applies separately to still
-groups and movies. New scans accept 0–48, with at most 24 movies.
-Saved-scan enrichment accepts 0–24. Zero disables new rendering. The queue
-visits each eligible pair before allocating extra windows. `--av-max-mib N`
-limits distinct referenced media per page to 1–512 MiB, default 96. Reserve
-extra space for HTML, indexes, the scan cache and temporary files. A movie
-must fit under 12 MiB. A render uses one worker, a 180-second extraction
-timeout and 30-second mux and probe timeouts. A failure leaves the scan
-evidence available.
+Playback uses a **96 MiB budget per page**. Set `--av-max-mib N` to choose
+1–512 MiB on a new scan, an enrichment or an offline rebuild. Repeat a
+larger budget when rebuilding offline. The queue gives each eligible item
+a turn before adding extra windows, up to six per item. It stops when
+the next whole excerpt won't fit. There is no default page-wide count limit.
+
+| Operation | Default | With `--previews N` |
+| --- | --- | --- |
+| New scan, stills only | 6 still groups | 0–48 groups |
+| New scan with `--av-previews` | 24 still groups and playback within budget | Up to N excerpts and up to N still groups, capped at 48 groups |
+| Rebuild with `review` | Reuse available stills and include playback within budget | Positive N limits playback only. Zero omits stills and playback. |
+
+Use `--previews 0` to omit previews. Earlier reports and assets stay in
+place. Reserve extra space for HTML, indexes, the scan cache and temporary
+files. A movie must fit under 12 MiB. A render uses one worker, a 180-second
+extraction timeout and 30-second mux and probe timeouts. A failure leaves
+the scan evidence available.
 
 Keep the private `tapeshift-av/` folder next to its HTML. Asset names are
 opaque content hashes. Moving just the HTML breaks playback. Keep other
@@ -150,8 +210,8 @@ rebuild. Preserve earlier output and choose a fresh private directory with
 FFmpeg with libx264 and AAC. Use a local browser that supports H.264/AAC.
 No server or network connection is required.
 
-The HTML embeds its script, styles and available JPEGs. The optional MP4
-and PNG files are adjacent assets. Without JavaScript you can read all
+The HTML embeds its script, styles and available JPEGs. Optional MP4,
+PNG and WAV files are adjacent assets. Without JavaScript you can read all
 suggestions and expand the evidence. Interactive controls need JavaScript.
 Keep reports, downloads and browser data private.
 

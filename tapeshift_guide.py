@@ -5,7 +5,7 @@ from fractions import Fraction
 from tapeshift_groups import eligible, review_scope
 
 
-def export_checks(report):
+def export_checks(report, *, include_sources=True):
     """Informational provenance warnings never become A/B decisions."""
     clips = {c["path"]: c for c in report["clips"]}
     checks = []
@@ -22,7 +22,7 @@ def export_checks(report):
             reason = (f'{abs(delta):.2f} seconds {"shorter" if delta>0 else "longer"}.' if delta else
                       "The lengths differ.")
             checks.append((name, "Check the ending", reason + " Confirm any intentional trim.", *sources))
-        if len(sources) == 1 and clips[sources[0]]["issues"]:
+        if include_sources and len(sources) == 1 and clips[sources[0]]["issues"]:
             checks.append((name, "Check the original", "The possible original has warnings. Exports may share the damage.", sources[0]))
     return checks
 
@@ -272,6 +272,9 @@ def questions(report):
             continue
         if c["issues"]:
             add("damage","Playback check","Keep this recording.",_issue(c),[name])
+        elif c["variant"] == "source" and c.get("events",{}).get("repeated_av_frames"):
+            add("compare","Repeated footage","Check for a freeze.",
+                "The same picture and embedded DV sound occur in successive frames. Listen for loops and check for intentional repetition.",[name])
         elif name in flagged:
             add("compare","Check Finder tag","Keep this recording.",
                 "The tag and the scan don’t give a clear choice. Check the other copies before changing anything.",[name])
@@ -286,8 +289,14 @@ def brief(report):
     if not report["clips"]:
         return "No recordings found. Check the selected folders."
     items = questions(report)
-    count = len(export_checks(report))
+    from tapeshift_inspection import inspections
+    flagged = [r for r in inspections(report) if r["priority"] != "Metadata"]
+    count = len(export_checks(report,include_sources=False))
     checks = f" See Export checks for {count} warning{'s' if count != 1 else ''}." if count else ""
+    if flagged:
+        linked = sum(len(r["exports"]) for r in flagged)
+        checks = (f" Open Originals to inspect for {len(flagged)} capture{'s' if len(flagged)!=1 else ''}"
+                  f" and {linked} linked export{'s' if linked!=1 else ''}." + checks)
     if not items:
         return "Keep your recordings. No duplicate exports to confirm. A scan can miss matches." + checks
     return (f"{len(items)} suggestion{'s' if len(items) != 1 else ''}. Open the HTML report to record what to keep or "

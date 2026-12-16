@@ -323,6 +323,7 @@ def scan(path, scratch, index, cache=None):
                                 **facts))
         if not c.audio:
             c.notes.append("No audio streams; lack of audio cannot corroborate overlap.")
+        repeated_flags = []
         if len(c.frames)>1:
             repeated_flags = [False] + [a==b for a,b in zip(c.frames,c.frames[1:])]
             repeated = sum(repeated_flags)
@@ -330,7 +331,14 @@ def scan(path, scratch, index, cache=None):
             if repeated:
                 c.notes.append(f"{repeated} adjacent identical decoded frames; may be natural or concealment.")
         complete = not c.issues
-        c.dv = analyze_dv(path, c.video)
+        c.dv = analyze_dv(path, c.video, repeated_flags if c.rate and "cadence_break_frames" not in c.events else ())
+        repeated_av = c.dv.pop("repeated_av_frames", [])
+        if repeated_av:
+            c.events["repeated_av_frames"] = repeated_av
+            c.events["repeated_av_basis"] = "Decoded picture and embedded DV audio payload match the preceding frame"
+            count = sum(stop-start for start,stop in repeated_av)
+            c.notes.append(f"{count} repeated pictures with repeated embedded DV audio. "
+                           "Check for freezes or periodic content. Separate AVI sound may differ.")
         c.notes.extend(c.dv["notes"])
         c.issues.extend(c.dv["issues"])
         if c.dv["status"] in ("checked", "review") and c.dv["frames_checked"] != len(c.frames):
@@ -1008,18 +1016,20 @@ def main(argv=None, pilot=False):
     parser.add_argument("--preflight", action="store_true", help="estimate coverage and storage only")
     parser.add_argument("--output", required=not pilot, type=Path, help="local audit folder outside archive")
     parser.add_argument("--jobs", type=int, default=min(2,os.cpu_count() or 1), help="parallel scans")
-    parser.add_argument("--previews", type=int, help=f"Preview limit (0 to {MAX_PREVIEWS}, default 6 or 24 with --av-previews)")
+    parser.add_argument("--previews", type=int, metavar="N",
+                        help=f"Optional count limit for playback and stills. Stills default to 6 or 24 with --av-previews, max {MAX_PREVIEWS}. Set 0 to disable both")
     import tapeshift_motion as av
     av.options(parser)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--resume", action="store_true", help="reuse a previous audit or continue an interrupted scan")
     mode.add_argument("--no-cache", action="store_true", help="skip persistent checkpoints")
     args = parser.parse_args(argv)
-    if args.previews is None:
-        args.previews = av.MAX_CLIPS if args.av_previews else 6
     av.validate(parser,args)
-    if args.jobs < 1 or not 0 <= args.previews <= MAX_PREVIEWS:
-        parser.error(f"jobs must be positive and previews must be 0 to {MAX_PREVIEWS}")
+    if args.jobs < 1:
+        parser.error("jobs must be positive")
+    stills = args.previews if args.previews is not None else (24 if args.av_previews else 6)
+    if not args.av_previews and stills > MAX_PREVIEWS:
+        parser.error(f"stills must be 0 to {MAX_PREVIEWS}")
     if not all(shutil.which(x) for x in ("ffmpeg", "ffprobe")):
         parser.error("ffmpeg and ffprobe required")
     try:
@@ -1045,7 +1055,7 @@ def main(argv=None, pilot=False):
                 output.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         with workspace(roots, output, args.resume, not args.no_cache) as cache:
             with tempfile.TemporaryDirectory(prefix="work-", dir=output) as work:
-                result = audit(root, Path(work), args.jobs, cache, args.previews, roots=roots,
+                result = audit(root, Path(work), args.jobs, cache, min(stills,MAX_PREVIEWS), roots=roots,
                                roles=roles, finder=args.finder_tags, expected=args.expect, listing=listing,
                                extensions=args.media_extension)
             result["scope"].update(budget)

@@ -13,6 +13,8 @@ import subprocess
 
 from tapeshift_version import VERSION
 from tapeshift_groups import eligible, review_scope
+from tapeshift_inspection import comparison_hint, inspections, inspection_panel
+from tapeshift_solo import is_solo
 
 MAX_PREVIEWS = 48
 
@@ -294,11 +296,28 @@ def _path(file, clip):
             f'<code class="location">{_escape(file["path"])}</code>{when}{note}</div>')
 
 
+def _listening(entry, sample):
+    folder, name = entry["folder"], sample["solo"]
+    if not (re.fullmatch(r"(?:tapeshift-av|av-[a-zA-Z0-9_-]+)",folder) and
+            re.fullmatch(r"[0-9a-f]{64}\.wav",name)):
+        return '<p class="notice">Audio preview unavailable. Check the original.</p>'
+    rate = sample["rate"]
+    local = sample["cue"]/rate
+    clock = _time((sample["starts"][0]+sample["cue"])/rate)
+    info = " ".join(sample["notes"])
+    return (f'<div class="listen"><b>Listen at {clock}</b> · {local:.2f} s into this excerpt'
+            f'<audio controls preload="none" src="./{folder}/{name}"></audio>'
+            '<small>First audio track. '
+            f'{_escape(info)}</small></div>')
+
+
 def _playback(entry):
     """Only local opaque references cross the boundary into the browser."""
     parts = []
     if entry.get("notice"):
         parts.append(f'<p class="notice">{_escape(entry["notice"])}</p>')
+    if entry.get("samples") and "solo" in entry["samples"][0]:
+        return "".join(parts + [_listening(entry,s) for s in entry["samples"]])
     for sample in entry.get("samples", []):
         data = _escape(json.dumps(dict(sample,folder=entry["folder"]),allow_nan=False,separators=(",",":")))
         parts.append(f'<template class="excerpt" data-info="{data}"></template>')
@@ -322,7 +341,49 @@ def _identical(report,clips):
             + _table(["A · Full path","B · Full path","SHA-256"],rows) + '</details>')
 
 
-def _question(item, index, previews, motion=None, pair=None, clips=None, report_path=None):
+def _coverage(items, pairs, motion):
+    if not items:
+        return ""
+    entries = []
+    paired = audio = omitted = shown = size = 0
+    for i,item in enumerate(items):
+        entry = motion.get(i,{})
+        samples = entry.get("samples",[])
+        missed = entry.get("omitted",0)
+        omitted += missed
+        size += entry.get("bytes",0)
+        shown += len(samples)
+        if samples:
+            if "solo" in samples[0]:
+                audio += 1
+            else:
+                paired += 1
+        if samples and not missed and not entry.get("notice"):
+            continue
+        ident = item["pair"] is not None and pairs[item["pair"]]["type"]=="byte-identical"
+        reason = (entry.get("notice") or ("Every byte matches. Playback is unnecessary." if ident else
+                  "Only one recording was available." if len(item["files"])==1 else
+                  "No synchronized playback saved."))
+        n = f'{missed} omitted · ' if missed else ""
+        entries.append(f'<li><button class="go-item interactive" data-item="{i}">Item {i+1}</button>'
+                       f'<noscript>Item {i+1}</noscript><span>{n}{_escape(reason)}</span></li>')
+    counts = [f'{shown} excerpt{"s" if shown!=1 else ""}']
+    if paired:
+        counts.append(f'{paired} paired')
+    if audio:
+        counts.append(f'{audio} audio only')
+    if size:
+        counts.append(f'{size/(1<<20):.1f} MiB')
+    if omitted:
+        counts.append(f'{omitted} omitted')
+    notes = ('<p>Items without playback or with a limited selection</p><ul>'+"".join(entries)+'</ul>'
+             if entries else '<p>All items have playback.</p>')
+    return (f'<details id="availability"><summary>Playback · {" · ".join(counts)}</summary>'
+            '<p>Excerpts are samples of the flagged intervals. Only known omissions are counted.</p>'
+            + notes + '</details>')
+
+
+def _question(item, index, previews, motion=None, pair=None, clips=None, report_path=None, findings=None):
     samples = item["samples"]
     number = item["pair"]
     flags = ' · Check Finder tag' if item['warning'] and 'Finder' not in item['label'] else ''
@@ -333,32 +394,41 @@ def _question(item, index, previews, motion=None, pair=None, clips=None, report_
     key = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
     playback = motion and motion.get("samples")
     title, reason = item["title"], item["reason"]
+    solo = is_solo(item,clips)
+    if solo and findings:
+        row = findings.get(item["files"][0]["path"])
+        if row:
+            title,reason = row["title"]+".", (row["summary"]+" "+row["action"]).strip()
+    elif pair and pair.get("recovery_review") and findings:
+        title, reason, first = comparison_hint(item,findings,playback or ()) or (title,reason,None)
+        if first:
+            # Change only the presentation, never the scan, cache or saved decision key.
+            playback = [playback[first], *playback[:first], *playback[first+1:]]
+            motion = dict(motion,samples=playback)
     text = [f'<article class="question kind-{item["kind"]}" id="item-{index}" data-key="{key}" '
             f'data-alternative="{_escape(item["alternative"])}">',
             f'<header><strong class="category">{_escape(item["group"]+" · "+item["label"]+flags)}</strong>{link}</header>',
             f'<h2>{_escape(title)}</h2><p class="why">{_escape(reason)}</p>']
     if motion:
         text.append(_playback(motion))
-    if not playback:
+    if not playback and not (motion and motion.get("notice")):
         if len(item["files"]) == 1:
-            if not samples:
-                text.append('<p class="notice">One file to inspect. There’s no second recording to play alongside it.</p>')
+            tip = "No listening excerpt saved. Check the first audio track." if solo else "Single recording. Inspect the original."
         elif pair and pair["type"] == "byte-identical":
-            if not motion:
-                text.append('<p class="notice">Every byte matches. Playback is unnecessary.</p>')
+            tip = "Every byte matches. Playback is unnecessary."
         elif not pair:
-            if not motion:
-                text.append('<p class="notice">The pictures could not be aligned. Compare the recordings separately.</p>')
+            tip = "The pictures could not be aligned. Compare the recordings separately."
         else:
-            if not motion:
-                tip = "Stills only. No playback was saved." if samples else "No paired preview saved. Compare the files below."
-                text.append(f'<p class="notice">{tip}</p>')
-            if report_path and "comparison_rate" not in pair:
-                command = f"./tapeshift.sh review {shlex.quote(str(report_path.absolute()))} --av-previews --choose --item {index+1} --open"
-                text.append('<details class="retry"><summary>Try creating playback on your Mac</summary>'
-                            '<p>Connect the archive. From your TapeShift folder, run this command and choose '
-                            'the folder containing both clips. Only this item is requested. Unsafe timing or unreadable '
-                            'files can still prevent playback.</p><code>'+_escape(command)+'</code></details>')
+            tip = "Stills only. No playback was saved." if samples else "No paired preview saved. Compare the files below."
+        text.append(f'<p class="notice">{tip}</p>')
+    retry = solo or (pair and pair["type"]!="byte-identical" and "comparison_rate" not in pair)
+    if report_path and retry and (not playback or motion.get("omitted")):
+        command = f"./tapeshift.sh review {shlex.quote(str(report_path.absolute()))} --av-previews --choose --item {index+1} --open"
+        target = "this recording" if solo else "both clips"
+        text.append('<details class="retry"><summary>Try creating playback on your Mac</summary>'
+                    '<p>Connect the archive. From your TapeShift folder, run this command and choose '
+                    f'the folder containing {target}. Only this item is requested. Uncertain timing or unreadable '
+                    'files can still prevent playback.</p><code>'+_escape(command)+'</code></details>')
     if samples:
         if playback:
             exact = any(m.get("stills") for m in playback)
@@ -368,7 +438,12 @@ def _question(item, index, previews, motion=None, pair=None, clips=None, report_
         if playback:
             text.append('</details>')
     files = item["files"]
-    if playback and playback[0]["kind"] == "Sound block":
+    if playback and pair and pair.get("recovery_review"):
+        from tapeshift_guide import _time_at
+        sample = playback[0]
+        files = [dict(f, cue="Opening cue · "+_time_at(clips[f["path"]],start+sample["cue"]))
+                 for start,f in zip(sample["starts"],files)]
+    if playback and playback[0].get("kind") == "Sound block":
         sample = playback[0]
         marker = next((t["pcm"] for t in sample["tracks"] if t.get("pcm")), None)
         if marker:
@@ -392,7 +467,7 @@ def _question(item, index, previews, motion=None, pair=None, clips=None, report_
 
 def _exports(report):
     from tapeshift_guide import export_checks
-    checks = export_checks(report)
+    checks = export_checks(report,include_sources=False)
     if not checks:
         return ""
     rows = []
@@ -432,8 +507,13 @@ def _guide(report, items, saved, motion=None, report_path=None):
         out.append('<p class="saved">Keep all original captures and their sidecar files, even when copies match.</p>')
     clips = {c["path"]:c for c in report["clips"]}
     copies_panel = _identical(report,clips)
+    rows = inspections(report)
+    findings = {r["path"]:r for r in rows}
+    out.append(inspection_panel(rows,items))
     out.append(_exports(report))
-    playable = sum(bool(e.get("samples")) for e in (motion or {}).values())
+    motion = motion or {}
+    out.append(_coverage(items,report["pairs"],motion))
+    playable = any(e.get("samples") and "solo" not in e["samples"][0] for e in motion.values())
     if not total:
         out.append(copies_panel)
         message = ("No supported recordings were found. Check the folders you selected." if not count else
@@ -445,8 +525,6 @@ def _guide(report, items, saved, motion=None, report_path=None):
         counts.append(f'{keep} to check')
     if copies:
         counts.append(f'{copies} possible duplicate{"s" if copies != 1 else ""}')
-    if playable:
-        counts.append(f'{playable} with playback')
     out.extend([f'<h1>{title}</h1><div class="work"><span>{" · ".join(counts)}</span>'
                 '<strong id="progress" aria-live="polite"></strong></div>',
                 f'<progress class="interactive" id="bar" value="0" max="{total}"></progress>',
@@ -456,7 +534,7 @@ def _guide(report, items, saved, motion=None, report_path=None):
         out.append(_PLAYER)
     for i,it in enumerate(items):
         pair = report["pairs"][it["pair"]] if it["pair"] is not None else None
-        out.append(_question(it,i,previews,(motion or {}).get(i),pair,clips,report_path))
+        out.append(_question(it,i,previews,motion.get(i),pair,clips,report_path,findings))
     out.append('</div><section id="finish" hidden tabindex="-1"><h2>Review complete</h2>'
                '<p id="results"></p><p id="followup"></p><button id="again">Review choices</button>'
                '<details><summary>View decisions and full paths</summary><ol id="checklist"></ol></details></section>')
@@ -527,7 +605,7 @@ button{font:inherit;color:inherit;border:none;background:none;padding:0;cursor:p
 
 
 _STYLE += "".join(Path(__file__).with_name(name).read_text(encoding="utf-8")
-                  for name in ("review.css", "review-difference.css"))
+                  for name in ("review.css", "review-difference.css", "review-inspection.css"))
 
 
 def _summary(report):

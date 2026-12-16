@@ -230,6 +230,7 @@ function makePlayer() {
     }
     if (s.kind === 'Sound block') text += ' Scan blocks are approximate. Orange shows the first to last PCM change when available.';
     if (s.kind === 'Sound tail') text += ' Orange marks frames where sound may end early. Check the timing notes for each track.';
+    if (s.kind.startsWith('DV repetition')) text += ' Picture and embedded DV audio repeat. A separate audio track may differ.';
     if (s.kind.startsWith('DV')) text += ' Estimated alignment. Damage may be concealed.';
     if (s.concealed) text += ' Decoder concealment reported.';
     if (!s.tracks.length) text += ' No playable audio.';
@@ -311,7 +312,7 @@ function makePlayer() {
     track = indices.find(i => s.tracks.some(t => t.track === i && t.pcm)) ?? indices[0] ?? 0;
     menu.value = String(track);
     const pcm = channel(0)?.pcm;
-    showWaves = s.kind.startsWith('Sound') || s.kind === 'DV audio marker' || !!pcm;
+    showWaves = s.kind.startsWith('Sound') || s.kind.startsWith('DV repetition') || s.kind === 'DV audio marker' || !!pcm;
     if (s.kind === 'Sound block' && pcm && s.label === 'Change') s.cue = Math.floor(pcm.first*s.rate);
     id('cue').textContent = s.label === 'Change' ? 'Go to change' : 'Go to '+s.label.toLowerCase();
     seekbar.max = s.frames-1;

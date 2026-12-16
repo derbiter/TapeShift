@@ -8,7 +8,7 @@ from tapeshift_groups import comparable
 
 @dataclass(frozen=True)
 class Window:
-    starts: tuple[int, int]  # Display order, which may differ from the scan's pair order.
+    starts: tuple[int, ...]  # One per recording, in display order.
     frames: int
     rate: Fraction
     marks: tuple[tuple[int, int], ...]  # Half-open, relative to this excerpt.
@@ -124,6 +124,27 @@ def plan(item, report, clips, context=2):
 
     multi = pair["type"] == "multiple matching regions"
     gaps = list(_local_gaps(pair)) if multi else []
+    # Give correlated repeats a turn ahead of generic video markers. Never
+    # project an offset across unequal gaps or an unsupported alignment.
+    if a["variant"] == b["variant"] == "source":
+        for side,clip in enumerate((a,b)):
+            runs = clip.get("events",{}).get("repeated_av_frames",[])
+            if not runs or (clip.get("dv") or {}).get("frames_checked") != clip["frames"]:
+                continue
+            kind = "DV repetition in " + "AB"[order.index(side)]
+            if multi:
+                for origin,size,lo,hi in gaps:
+                    spans = [(x-origin[side],y-origin[side]) for x,y in runs
+                             if lo <= x-origin[side]+origin[0] < y-origin[side]+origin[0] <= hi]
+                    if spans:
+                        add(origin,size,spans,kind)
+                        break
+            elif any(r["kind"]=="decoded" and r["b"][0]-r["a"][0] == starts[1]-starts[0]
+                     for r in pair.get("regions", [])):
+                spans = [(x-starts[side],y-starts[side]) for x,y in runs
+                         if starts[side] <= x < y <= starts[side]+length]
+                if spans:
+                    add(starts,length,spans,kind)
     # Start with a possible complementary capture. A marker on both sides
     # makes a poor first example, but remains available in the evidence.
     events = sorted(pair.get("recovery_review", []),
